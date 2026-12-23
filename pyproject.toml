@@ -1,0 +1,51 @@
+[project]
+name = "agentic-factory-kit"
+version = "0.0.1"
+description = "Continuous software development by AI agents"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [] # the core uses the standard library only
+
+[project.scripts]
+afk = "afk.cli.main:main"
+
+[dependency-groups]
+dev = ["hypothesis>=6.177", "mypy>=2.5", "pytest>=9.2", "ruff>=0.17"]
+
+[build-system]
+requires = ["uv_build>=0.14,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "afk"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812", "ISC001", # the formatter does this
+    "CPY",              # one LICENSE file covers everything
+    "D",                # docstrings where they say something the name does not
+    "PLR2004",          # the limits have names; the rest are small counts
+    "TRY003", "EM",     # messages are written where they are raised
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603", "S607", "INP001", "PLR0913", "FBT"]
+"src/afk/cli/**" = ["T201"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+filterwarnings = ["error"]
