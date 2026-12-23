@@ -30,12 +30,13 @@ ignore = [
     "COM812", "ISC001", # the formatter does this
     "CPY",              # one LICENSE file covers everything
     "D",                # docstrings where they say something the name does not
+    "PLR0911",          # a rule reads best as one return for each case
     "PLR2004",          # the limits have names; the rest are small counts
     "TRY003", "EM",     # messages are written where they are raised
 ]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 10
+max-complexity = 12
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S603", "S607", "INP001", "PLR0913", "FBT"]
