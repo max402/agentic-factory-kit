@@ -212,6 +212,39 @@ the code:
  "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "..."}}]}}"""
 
 
+def prove(ticket: str, wrong: str, asked: Iterable[str], profiles: Mapping[str, str]) -> str:
+    qa = "".join(f'\n  - "{name}": {what}' for name, what in profiles.items())
+    qa = (
+        f"""
+- "qa" with the name of a profile: only for what no test can show, but somebody sees who uses the
+  product. The profiles:{qa}"""
+        if qa
+        else ""
+    )
+    again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
+    return f"""This ticket is good, only it does not say how some criteria are proven. Say it for
+{", ".join(asked)}. Change nothing else and write no code. Look at the code, its tests
+and its CI in the current folder first, and follow their way of naming.
+{again}
+The `method` of a proof is one of these:
+- "ci" with the `name` of one test case, never of a file. If a test shows it already, name that one,
+  else name the test that the developer will write. A whole CI job by its name is right only if the
+  job as such is the proof.
+- "diff" with an empty `name`: for texts and settings that only have to be there. Never for how
+  something behaves.
+- "runs" with an empty `name`: for what the CI runs of the pull request show.
+- "after_merge" with "run push", a CI job or a test case: only if the text says "(after merge)".{qa}
+
+If a criterion can be proven in none of these ways, do not bend one. Say why under `cannot`.
+
+{ticket}
+
+{_RULES}
+
+End your answer with this JSON object:
+{{"proofs": [{{"id": "AC1", "method": "ci", "name": "test_..."}}], "cannot": {{}}}}"""
+
+
 def decide(ticket: str, stuck: str, past: Iterable[str]) -> str:
     happened = "\n".join(f"- {p}" for p in past)
     return f"""Work on this ticket has come to a dead end: {stuck}. Decide how it goes on. This is

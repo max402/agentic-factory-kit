@@ -17,7 +17,7 @@ from typing import Protocol
 
 from afk.board.form import from_data
 from afk.board.history import event_from_data
-from afk.board.store import HISTORY, Board, Decision, Entry, OpenStep
+from afk.board.store import HISTORY, Board, Decision, Entry, OpenStep, why_not_ready
 from afk.config.project import Project, QaProfile
 from afk.domain.history import (
     AfkDecided,
@@ -39,7 +39,7 @@ from afk.domain.lanes import lane_for_change
 from afk.domain.lifecycle import FINISHED, Role, State, after_work
 from afk.domain.planner import Action, Situation, Step, Waiting, next_step, senior_available
 from afk.domain.priority import open_blockers, queue_key, settle_priorities
-from afk.domain.proofs import required_profiles
+from afk.domain.proofs import lacks_only_proofs, proof_problems, required_profiles
 from afk.domain.review import (
     Status,
     Verdict,
@@ -65,6 +65,7 @@ WHO = "afk"
 CHECKED = "checked"  # board events that are no part of the history
 RAN = "ran"
 MERGED = "merged"
+UNPROVABLE = "unprovable"  # a ticket that needs more than proofs to be ready
 SHOWN = 3000  # characters of what QA saw
 MOST_DEFECTS = 3  # of one run
 AWAY = (60, 300, 900, 3600)  # seconds until the next try when something cannot be reached
@@ -142,6 +143,7 @@ class Loop:
     clock: Callable[[], float] = time.time
     say: Callable[[str], None] = print
     forge: Forge | None = None
+    only_proofs: bool = False  # adds missing proofs to tickets and does nothing else
     guarded: tuple[str, ...] = ()  # more path patterns whose merge waits for the owner
     aside: Callable[[], None] = lambda: None  # done in each round and never waits
     has_room: Callable[[], bool] = lambda: True  # on the disk, for one more checkout
@@ -225,6 +227,9 @@ class Loop:
         return found
 
     def starts(self, ticket: Ticket, step: Step, tickets: Mapping[int, Ticket]) -> bool:
+        if self.only_proofs:  # what it waits for does not change how it is proven
+            wanted = step.action is Action.SHAPE and ticket.state is State.SHAPING
+            return wanted and bool(self._unproven(ticket)) and self.has_room()
         if step.action is Action.WAIT:
             return step.waiting in (Waiting.CI, Waiting.ENVIRONMENT) and self.has_checks
         if step.action is Action.ASK_OWNER:
@@ -414,6 +419,9 @@ class Loop:
                 return
             if tries >= MOST_TRIES and action in {Action.RUN_QA, Action.VERIFY}:
                 self._nothing_seen(number, action, str(error))
+                return
+            if tries >= MOST_TRIES and action is Action.SHAPE and self.only_proofs:
+                self._needs_more(number, str(error))
                 return
             if tries >= MOST_TRIES and action is Action.SHAPE:
                 with self.board.write():
@@ -937,6 +945,8 @@ class Loop:
         return work
 
     def _shape(self, ticket: Ticket, logs: Path) -> Work:
+        if asked := self._unproven(ticket):
+            return self._prove(ticket, asked, logs)
         n, turn = ticket.number, self._next_turn()
         last = self.board.events(n)[-1]
         wrong = last.why if last.what == "failed" else ""
@@ -973,6 +983,55 @@ class Loop:
             return lambda: self._shaped(n, done, shaped)
 
         return work
+
+    def _unproven(self, ticket: Ticket) -> list[str]:
+        """The criteria without a proof, if a ticket is ready but for them."""
+        if any(e.what == UNPROVABLE for e in self.board.events(ticket.number)):
+            return []
+        return lacks_only_proofs(ticket.criteria, why_not_ready(ticket))
+
+    def _prove(self, ticket: Ticket, asked: list[str], logs: Path) -> Work:
+        """Somebody has worked the ticket out already, so its words stay."""
+        n, turn = ticket.number, self._next_turn()
+        last = self.board.events(n)[-1]
+        profiles = {
+            name: p.task or f"runs `{p.command}`"
+            for name, p in self.project.qa.items()
+            if self._can_try(name)
+        }
+        wrong = last.why if last.what == "failed" else ""
+        prompt = prompts.prove(prompts.ticket_text(ticket, self.name(n)), wrong, asked, profiles)
+
+        def work() -> Apply:
+            try:
+                path = self.work.prepare(n)
+            except BaseException:
+                turn[1].set()
+                raise
+            done = self._run(Task(Role.ANALYST, prompt, path, 1, (), logs), turn)
+            try:
+                criteria = answers.read_proofs(done.reply.text, ticket.criteria)
+            except answers.NoProofError as error:
+                why = str(error)
+                return lambda: self._needs_more(n, why, done)
+            if wrong := proof_problems(criteria, profiles):
+                raise answers.BadAnswerError("; ".join(wrong))
+            return lambda: self._proven(n, criteria, done)
+
+        return work
+
+    def _proven(self, n: int, criteria: tuple[Criterion, ...], done: Done) -> None:
+        self._note_run(n, Role.ANALYST, done)
+        self.board.edit(n, {"criteria": criteria}, done.agent.name, "added the missing proofs")
+        self.board.move(n, State.READY, WHO, "nothing but proofs was missing")
+
+    def _needs_more(self, n: int, why: str, done: Done | None = None) -> None:
+        """It stays in `shaping`, and the analyst may work it out anew."""
+        with self.board.write():
+            if done:
+                self._note_run(n, Role.ANALYST, done)
+            self.board.end_step(n)
+            self.board.note(n, done.agent.name if done else WHO, UNPROVABLE, why)
 
     def _levels(self) -> int:
         """The highest level that somebody here can build."""

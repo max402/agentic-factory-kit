@@ -75,7 +75,9 @@ def _state(desk: Desk) -> Path:
 
 def _run(desk: Desk) -> int:
     loop = loop_of(desk)
-    if isinstance(loop.forge, Pulls):
+    if desk.args.only_proofs:
+        loop.forge, loop.only_proofs = None, True  # it pushes nothing, so it needs no way out
+    elif isinstance(loop.forge, Pulls):
         if repo_of(loop.work.main) != desk.project.repo:
             raise ConfigError(f"the origin of this checkout is not {desk.project.repo}")
         loop.place = replace(loop.place, public=loop.forge.is_public())
@@ -89,7 +91,8 @@ def _run(desk: Desk) -> int:
             "afk has no way to GitHub: set project.repo, and the two apps under [github]"
             f" in {machine_file()}"
         )
-    if serve(loop, Switches(_state(desk)), until_done=desk.args.until_done):
+    until_done = desk.args.until_done or desk.args.only_proofs
+    if serve(loop, Switches(_state(desk)), until_done=until_done):
         return 0
     raise ConfigError("the loop of this project runs already")
 
@@ -214,6 +217,11 @@ def _session(desk: Desk) -> None:
 def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     run = command(into, "run", _run, "work on the tickets until `afk stop`")
     run.add_argument("--until-done", action="store_true", help="end when nothing is left to do")
+    run.add_argument(
+        "--only-proofs",
+        action="store_true",
+        help="only add the missing proofs to tickets that are ready otherwise, then end",
+    )
     command(into, "status", _status, "what runs, and why each open ticket is where it is")
     watch = command(into, "watch", _watch, "what afk would do now; starts and changes nothing")
     watch.add_argument("--no-import", action="store_true", help="do not read GitHub before")

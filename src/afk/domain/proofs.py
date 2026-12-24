@@ -7,6 +7,7 @@ from enum import StrEnum
 
 from afk.domain.tickets import Criterion, Method, Proof
 
+NO_PROOF = "no proof declared"
 NEEDS_NAME = {
     Method.CI: "names no CI test",
     Method.AFTER_MERGE: 'says not what to check after the merge ("run push", a CI job or a test)',
@@ -62,7 +63,7 @@ def proof_problems(criteria: Iterable[Criterion], profiles: Collection[str] = ()
     out = []
     for c in criteria:
         if c.proof is None:
-            out.append(f"{c.id}: no proof declared")
+            out.append(f"{c.id}: {NO_PROOF}")
         else:
             out += [
                 f"{c.id}: {p}"
@@ -70,6 +71,12 @@ def proof_problems(criteria: Iterable[Criterion], profiles: Collection[str] = ()
                 if p
             ]
     return out
+
+
+def lacks_only_proofs(criteria: Iterable[Criterion], problems: Collection[str]) -> list[str]:
+    """The criteria without a proof, if nothing else is wrong with the ticket."""
+    missing = [c.id for c in criteria if c.proof is None]
+    return missing if set(problems) == {f"{i}: {NO_PROOF}" for i in missing} else []
 
 
 def _name_problem(proof: Proof, profiles: Collection[str]) -> str:

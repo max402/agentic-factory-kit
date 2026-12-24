@@ -86,6 +86,7 @@ It gives every ticket its next step until you stop it. Each ticket has a checkou
 |---|---|
 | `afk watch` | What afk would do now, and with which agent. Starts nothing |
 | `afk run`, `stop`, `pause`, `resume` | The loop. `pause` lets running agents finish |
+| `afk run --only-proofs` | Lets the analyst add missing proofs to tickets that are ready otherwise, for example after an import. Their words stay, nothing is built or pushed |
 | `afk status`, `afk why SHOP-1` | Where each ticket is, and why |
 | `afk report` | The news since the last session |
 | `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else |
