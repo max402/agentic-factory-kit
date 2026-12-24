@@ -9,7 +9,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from afk.domain.history import Ci, QaResult, Record, Senior
-from afk.domain.lanes import LANES
+from afk.domain.lanes import AUTO_MERGE, LANES
 from afk.domain.lifecycle import FINISHED, Role, State
 from afk.domain.review import (
     MAX_PASSES,
@@ -22,6 +22,7 @@ from afk.domain.tickets import Lane
 
 MAX_EMPTY_BUILDS = 2
 MAX_FRUITLESS_QA = 2
+MAX_ENVIRONMENT_TRIES = 3
 
 
 class Action(StrEnum):
@@ -80,6 +81,9 @@ class Situation:
     qa_profiles: tuple[str, ...] = ()  # required by the ticket
     open_blockers: tuple[int, ...] = ()
     open_question: str = ""
+    # Tries in a row that the environment of CI or QA broke, since the owner's last answer.
+    environment_tries: int = 0
+    auto_merge: frozenset[Lane] = AUTO_MERGE  # from the project's configuration
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,7 @@ def next_step(s: Situation) -> Step:
     rules: tuple[Callable[[Situation], Step | None], ...] = (
         _outside_the_loop,
         _before_the_build,
+        _known_repair,
         _ci,
         _accepted,
         _before_the_first_review,
@@ -156,11 +161,31 @@ def _before_the_build(s: Situation) -> Step | None:
     return Step(Action.BUILD, "nothing is built yet")
 
 
+def _known_repair(s: Situation) -> Step | None:
+    """A repair that is owed anyway makes a new commit, so nobody waits for CI on the old one."""
+    r = s.record
+    if s.ci not in (Ci.PENDING, Ci.ENVIRONMENT) or r.accepted or r.hold:
+        return None
+    if r.repairs >= MAX_REPAIRS:
+        return None
+    if r.repair_owed:
+        return _after_requests(s)
+    if r.approved and r.architect_approved is False and r.passes < MAX_PASSES:
+        return Step(Action.REPAIR, "the architect asks for changes")
+    return None
+
+
+def _broken_environment(s: Situation, why: str) -> Step:
+    if s.environment_tries >= MAX_ENVIRONMENT_TRIES:
+        return _ask(f"{why}, {s.environment_tries} times in a row")
+    return _wait(Waiting.ENVIRONMENT, why)
+
+
 def _ci(s: Situation) -> Step | None:
     if s.ci is Ci.PENDING:
         return _wait(Waiting.CI, "CI is still running")
     if s.ci is Ci.ENVIRONMENT:
-        return _wait(Waiting.ENVIRONMENT, "the CI system failed, not the change")
+        return _broken_environment(s, "the CI system failed, not the change")
     return None
 
 
@@ -193,7 +218,7 @@ def _qa(s: Situation) -> Step | None:
     if result is QaResult.FAIL:
         return None  # a result for the next review, not a reason to wait
     if result is QaResult.ENVIRONMENT:
-        return _wait(Waiting.ENVIRONMENT, f"{profile} failed because of its environment")
+        return _broken_environment(s, f"{profile} failed because of its environment")
     if result is QaResult.UNSUPPORTED:
         return _wait(Waiting.QA_MACHINE, f"{profile} cannot run on this machine")
     if r.fruitless_qa.get(profile, 0) >= MAX_FRUITLESS_QA:
@@ -240,7 +265,7 @@ def _after_approval(s: Situation) -> Step | None:
     if lane.architect_reviews and r.architect_approved is None:
         return Step(Action.ARCHITECT_REVIEW, "approved; the architect looks at it next")
     if not lane.architect_reviews or r.architect_approved:
-        if lane.merges_alone:
+        if lane.may_merge_alone and s.lane in s.auto_merge:
             return Step(Action.MERGE, "approved")
         return _ask("approved; the owner decides about the merge")
     # A repair needs one more pass afterwards. Without both, a second round of reviews would begin.

@@ -18,7 +18,16 @@ from afk.domain.history import (
     add_up,
 )
 from afk.domain.lifecycle import Role, State
-from afk.domain.planner import ACTIONS, Action, Situation, Step, Waiting, next_step, raise_lane
+from afk.domain.planner import (
+    ACTIONS,
+    MAX_ENVIRONMENT_TRIES,
+    Action,
+    Situation,
+    Step,
+    Waiting,
+    next_step,
+    raise_lane,
+)
 from afk.domain.review import Verdict
 from afk.domain.tickets import Lane
 
@@ -150,6 +159,29 @@ def test_a_failure_of_the_ci_system_is_no_repair() -> None:
     assert step(BUILT, ci=Ci.ENVIRONMENT).waiting is Waiting.ENVIRONMENT
 
 
+@pytest.mark.parametrize("ci", [Ci.PENDING, Ci.ENVIRONMENT])
+def test_a_repair_that_is_owed_anyway_does_not_wait_for_ci(ci: Ci) -> None:
+    moved = BranchMoved("m1", same_change=True)
+    assert step(*REQUEST_1, moved, ci=ci).action is Action.REPAIR
+    objected = (*APPROVED, ArchitectReviewed(approved=False, commit="h1"), moved)
+    assert step(*objected, ci=ci, lane=Lane.CAREFUL).action is Action.REPAIR
+    # Without a repair left, or with the owner's word, there is nothing to start early.
+    assert step(*REPAIRED_2, ci=ci).action is Action.WAIT
+    assert step(*REQUEST_1, OwnerAnswered(Grant.ACCEPT), ci=ci).action is Action.WAIT
+
+
+def test_a_broken_environment_goes_to_the_owner_after_some_tries() -> None:
+    ci = Situation(State.CHECKING, record=add_up([BUILT]), ci=Ci.ENVIRONMENT)
+    broken = add_up([BUILT, QaRan("smoke", QaResult.ENVIRONMENT, "h1")])
+    qa = Situation(State.CHECKING, record=broken, ci=Ci.GREEN, qa_profiles=("smoke",))
+    for s in (ci, qa):
+        last_wait = replace(s, environment_tries=MAX_ENVIRONMENT_TRIES - 1)
+        assert next_step(last_wait).waiting is Waiting.ENVIRONMENT
+        got = next_step(replace(s, environment_tries=MAX_ENVIRONMENT_TRIES))
+        assert got.action is Action.ASK_OWNER
+        assert "3 times in a row" in got.reason
+
+
 def test_red_ci_before_the_first_review_is_repaired_twice() -> None:
     assert step(BUILT, ci=Ci.FAILED).action is Action.REPAIR
     assert step(BUILT, Worked("h2"), ci=Ci.FAILED).action is Action.REPAIR
@@ -217,6 +249,22 @@ def test_an_approval_leads_to_the_merge() -> None:
     assert step(*APPROVED).action is Action.MERGE
     assert step(*APPROVED, BranchMoved("h2", same_change=True)).action is Action.MERGE
     assert step(*APPROVED, BranchMoved("h2", same_change=False)).action is Action.REVIEW
+
+
+def test_the_project_can_turn_merging_alone_off() -> None:
+    def approved(lane: Lane, auto_merge: frozenset[Lane], *more: Event) -> Action:
+        record = add_up((*APPROVED, ArchitectReviewed(approved=True, commit="h1"), *more))
+        return next_step(
+            Situation(State.CHECKING, lane, record, Ci.GREEN, auto_merge=auto_merge)
+        ).action
+
+    only_fast = frozenset({Lane.FAST})
+    assert approved(Lane.FAST, only_fast) is Action.MERGE
+    assert approved(Lane.STANDARD, only_fast) is Action.ASK_OWNER
+    assert approved(Lane.FAST, frozenset()) is Action.ASK_OWNER
+    assert approved(Lane.FAST, frozenset(), OwnerAnswered(Grant.ACCEPT)) is Action.MERGE
+    # No setting lets a careful ticket merge without the owner.
+    assert approved(Lane.CAREFUL, frozenset(Lane)) is Action.ASK_OWNER
 
 
 def test_red_ci_on_the_approved_commit_is_reviewed_again() -> None:

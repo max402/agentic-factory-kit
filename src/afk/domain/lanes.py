@@ -14,16 +14,19 @@ FAST_MAX_LINES = 80
 class LaneRules:
     architect_reviews: bool
     senior_attempt: bool  # after the review limit; without it the owner decides
-    merges_alone: bool
+    may_merge_alone: bool  # and does, unless the project's configuration turns it off
 
 
 LANES: dict[Lane, LaneRules] = {
     # A fast ticket that needs more than one repair or the senior first becomes a standard one,
     # see `planner`.
-    Lane.FAST: LaneRules(architect_reviews=False, senior_attempt=True, merges_alone=True),
-    Lane.STANDARD: LaneRules(architect_reviews=False, senior_attempt=True, merges_alone=True),
-    Lane.CAREFUL: LaneRules(architect_reviews=True, senior_attempt=False, merges_alone=False),
+    Lane.FAST: LaneRules(architect_reviews=False, senior_attempt=True, may_merge_alone=True),
+    Lane.STANDARD: LaneRules(architect_reviews=False, senior_attempt=True, may_merge_alone=True),
+    Lane.CAREFUL: LaneRules(architect_reviews=True, senior_attempt=False, may_merge_alone=False),
 }
+
+# The default of the project setting `auto_merge`. An empty one leaves every merge to the owner.
+AUTO_MERGE = frozenset(lane for lane, rules in LANES.items() if rules.may_merge_alone)
 
 
 def lane_for_change(

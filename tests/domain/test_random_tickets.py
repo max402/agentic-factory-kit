@@ -23,6 +23,7 @@ from afk.domain.history import (
     Worked,
     add_up,
 )
+from afk.domain.lanes import AUTO_MERGE
 from afk.domain.lifecycle import FINISHED, State, after_work, move
 from afk.domain.planner import Action, Situation, Step, Waiting, next_step, senior_available
 from afk.domain.review import (
@@ -50,16 +51,26 @@ class World:
     draw: Callable[[st.SearchStrategy[object]], object]
     lane: Lane
     profiles: tuple[str, ...]
+    auto_merge: frozenset[Lane] = AUTO_MERGE
     state: State = State.READY
     ci: Ci = Ci.NONE
     history: list[Event] = field(default_factory=list)
     commits: int = 0
     answers: int = 0
     waits: int = 0
+    broken: int = 0
     done: Counter[Action] = field(default_factory=Counter)
 
     def situation(self) -> Situation:
-        return Situation(self.state, self.lane, add_up(self.history), self.ci, self.profiles)
+        return Situation(
+            self.state,
+            self.lane,
+            add_up(self.history),
+            self.ci,
+            self.profiles,
+            environment_tries=self.broken,
+            auto_merge=self.auto_merge,
+        )
 
     def chance(self, *options: object) -> object:
         return self.draw(st.sampled_from(options))
@@ -140,6 +151,7 @@ class World:
     def on_merge(self, _: Step) -> None:
         record = add_up(self.history)
         assert record.approved or record.accepted
+        assert record.accepted or self.lane in self.auto_merge
         assert self.ci is not Ci.FAILED
         if self.chance(False, True) and self.waits < ENOUGH // 10:
             self.waits += 1
@@ -160,11 +172,15 @@ class World:
         grant = self.chance(*Grant)
         assert isinstance(grant, Grant)
         self.history.append(OwnerAnswered(grant))
+        self.broken = 0
 
     def on_wait(self, step: Step) -> None:
         """What the ticket waits for happens."""
         if step.waiting is Waiting.CI:
-            self.ci = Ci.GREEN if self.chance(True, True, False) else Ci.FAILED
+            got = self.chance(Ci.GREEN, Ci.GREEN, Ci.FAILED, Ci.ENVIRONMENT)
+            assert isinstance(got, Ci)
+            self.ci = got
+            self.broken = self.broken + 1 if got is Ci.ENVIRONMENT else 0
         elif self.ci is Ci.ENVIRONMENT:
             self.ci = Ci.PENDING
         else:
@@ -179,11 +195,15 @@ class World:
 
 @pytest.mark.parametrize("lane", list(Lane))
 @settings(max_examples=300, deadline=None, derandomize=True)
-@given(data=st.data(), profiles=st.sampled_from([(), ("smoke",), ("smoke", "web")]))
+@given(
+    data=st.data(),
+    profiles=st.sampled_from([(), ("smoke",), ("smoke", "web")]),
+    auto_merge=st.sampled_from([AUTO_MERGE, frozenset({Lane.FAST}), frozenset[Lane]()]),
+)
 def test_every_ticket_comes_to_an_end_within_its_limits(
-    lane: Lane, data: st.DataObject, profiles: tuple[str, ...]
+    lane: Lane, data: st.DataObject, profiles: tuple[str, ...], auto_merge: frozenset[Lane]
 ) -> None:
-    world = World(data.draw, lane, profiles)
+    world = World(data.draw, lane, profiles, auto_merge)
     for _ in range(ENOUGH):
         step = next_step(world.situation())
         if step.action is Action.NOTHING:
