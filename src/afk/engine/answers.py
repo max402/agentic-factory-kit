@@ -169,13 +169,62 @@ SHAPED = ("story", "tasks", "criteria", "out_of_scope", "files", "size", "level"
 
 
 @dataclass(frozen=True)
+class Part:
+    """One of the tickets that a big one becomes. It is worked out on its own later."""
+
+    title: str
+    story: str
+    after: tuple[int, ...]  # places in the list, from 0
+    criteria: tuple[str, ...]  # the numbers of those it takes over
+
+
+@dataclass(frozen=True)
 class Shaped:
-    fields: dict[str, object]  # of the ticket, as plain data
-    decisions: tuple[Choice, ...]  # what the ticket had left open
+    fields: dict[str, object]  # of the ticket, as plain data; empty if it becomes several
+    decisions: tuple[Choice, ...] = ()  # what the ticket had left open
+    parts: tuple[Part, ...] = ()
+    why: str = ""  # it is split
 
 
-def read_shape(text: str) -> Shaped:
+MOST_PARTS = 8
+
+
+def _read_parts(data: Mapping[str, Any], criteria: Sequence[str]) -> Shaped:
+    try:
+        parts = tuple(
+            Part(
+                str(p["title"]).strip(),
+                str(p["story"]).strip(),
+                tuple(int(a) - 1 for a in p.get("after") or ()),
+                tuple(str(c) for c in p.get("criteria") or ()),
+            )
+            for p in data["parts"]
+        )
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise BadAnswerError(f"the parts do not have the form: {error!r}") from error
+    if not 2 <= len(parts) <= MOST_PARTS:
+        raise BadAnswerError(f"a split makes 2 to {MOST_PARTS} parts, not {len(parts)}")
+    if not all(p.title and p.story for p in parts):
+        raise BadAnswerError("each part needs a title and a story")
+    if any(not 0 <= a < i for i, p in enumerate(parts) for a in p.after):
+        raise BadAnswerError("a part can only come after parts that stand before it in the list")
+    taken = [c for p in parts for c in p.criteria]
+    if lost := [c for c in criteria if c not in taken]:
+        raise BadAnswerError(f"no part takes over {', '.join(lost)}")
+    if odd := sorted(set(taken) - set(criteria)):
+        raise BadAnswerError(f"the ticket has no {', '.join(odd)}")
+    if twice := sorted({c for c in taken if taken.count(c) > 1}):
+        raise BadAnswerError(f"more than one part takes over {', '.join(twice)}")
+    return Shaped({}, parts=parts, why=str(data.get("why") or ""))
+
+
+def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = True) -> Shaped:
+    """`criteria`: the numbers of those that the ticket has already."""
     data = last_object(text)
+    if data.get("parts"):
+        if not may_split:
+            raise BadAnswerError("this ticket is a part already and is not split again")
+        return _read_parts(data, criteria)
     if missing := [name for name in SHAPED if name not in data]:
         raise BadAnswerError(f"the ticket has no {', '.join(missing)}")
     try:

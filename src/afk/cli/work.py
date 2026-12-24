@@ -24,8 +24,9 @@ from afk.engine.service import Switches, serve
 from afk.engine.watch import forecast, forecast_words
 from afk.forge.app import SignedIn
 from afk.forge.github import ask_gh, read_issues, repo_of
+from afk.forge.issues import Copies, copy_now
 from afk.forge.pulls import Pulls
-from afk.forge.sync import import_issues
+from afk.forge.sync import MirrorPlan, import_issues
 from afk.providers.catalog import STEERING
 from afk.workspace.git import Workspace
 
@@ -77,6 +78,9 @@ def _run(desk: Desk) -> int:
         if repo_of(loop.work.main) != desk.project.repo:
             raise ConfigError(f"the origin of this checkout is not {desk.project.repo}")
         loop.place = replace(loop.place, public=loop.forge.is_public())
+        if desk.project.copy_tickets:
+            writer, repo = loop.forge.writer, desk.project.repo
+            loop.aside = Copies(desk.board, writer, repo, desk.project.key, loop.say)
         if why := why_not(Act.PUSH_BRANCH, loop.place):
             raise ConfigError(f"{why}. If afk may work there, set policy.public_ok to true")
     elif not loop.work.is_practice():
@@ -87,6 +91,19 @@ def _run(desk: Desk) -> int:
     if serve(loop, Switches(_state(desk)), until_done=desk.args.until_done):
         return 0
     raise ConfigError("the loop of this project runs already")
+
+
+def copy_tickets(desk: Desk) -> MirrorPlan:
+    """Once, for `afk sync`. The loop does it by itself."""
+    forge, project = loop_of(desk).forge, desk.project
+    if not project.copy_tickets:
+        raise ConfigError("copying is off; set policy.copy_tickets to true, or use --dry-run")
+    if not isinstance(forge, Pulls):
+        raise ConfigError(f"set project.repo, and the two apps under [github] in {machine_file()}")
+    place = Place(forge.is_public(), project.public_ok, project.deploys)
+    if why := why_not(Act.COMMENT, place):
+        raise ConfigError(f"{why}. If afk may write there, set policy.public_ok to true")
+    return copy_now(desk.board, forge.writer, project.repo, project.key)
 
 
 def _status(desk: Desk) -> None:

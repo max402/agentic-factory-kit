@@ -108,7 +108,7 @@ def test_import_and_dry_run(afk: Run, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (sending["issue"], sending["title"], sending["parts"]) == (7, "The price", ["title"])
 
 
-def test_a_real_sync_is_refused(afk: Run) -> None:
+def test_copying_is_off_until_the_owner_wants_it(afk: Run) -> None:
     code, _, error = afk("sync")
-    assert code == 2
-    assert "not built yet" in error
+    assert code == 1
+    assert "copying is off" in error

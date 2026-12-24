@@ -150,7 +150,20 @@ End your answer with this JSON object:
  "can_be_undone": "yes" | "no" | "unsure"}}"""
 
 
-def shape(ticket: str, wrong: str, profiles: Mapping[str, str]) -> str:
+SPLIT = """
+Split only if it is more than "M" or needs more than 7 criteria. Tickets cost time, so make as few
+as possible, 8 at most. Each part is something that works afterwards and that somebody can use or
+see, never "the backend of". What changes the same lines belongs together. Then answer only this,
+and the parts are worked out later, one by one. `after` names the parts, counted from 1, that have
+to be merged before. Every criterion that the ticket has already goes to exactly one part:
+{"why": "why one ticket is too big for it, in one sentence", "parts": [{"title": "...",
+ "story": "who wants what, and why", "criteria": ["AC1"], "after": []}]}
+"""
+
+
+def shape(
+    ticket: str, wrong: str, profiles: Mapping[str, str], levels: int, *, may_split: bool
+) -> str:
     qa = ""
     if profiles:
         listed = "".join(f'\n  - "{name}": {what}' for name, what in profiles.items())
@@ -159,6 +172,11 @@ def shape(ticket: str, wrong: str, profiles: Mapping[str, str]) -> str:
   product. "after_merge" with such a name for what can be seen only after the merge; its text then
   ends with "(after merge)", and at most one criterion may be of that kind. The profiles:{listed}"""
     again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
+    big = (
+        "If the wish is bigger, split it as described below."
+        if may_split
+        else "If it is bigger, take the first useful part and put the rest under `out_of_scope`."
+    )
     return f"""Turn this wish into a ticket that a developer can build without asking. Look at the
 code in the current folder first. Keep what the ticket already says, the owner's words above all.
 Where something is open, choose the simplest thing that serves the goal and list it under
@@ -169,13 +187,14 @@ criteria without listing them. Choose nothing where the owner has spoken.
 - `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
   "ci" with the name of the test that will show it, or "diff" for texts that only have to be
   there.{qa}
-- `size`: "XS", "S" or "M". If the wish is bigger, take the first useful part and put the rest under
-  `out_of_scope`.
-- `level`: 1 for plain work, 2 for work across parts, 3 for hard problems.
+- `size`: "XS" for minutes, "S" for an hour, "M" for a day of a person.
+  {big}
+- `level`: 1 for plain work, 2 for work across parts, 3 for hard problems. The team
+  can build up to level {levels}.
 - `lane`: "fast" for a small and clear change, "standard" for most, "careful" for logins, money,
   data, security or something that cannot be undone.
 - `files`: those that will probably change, tests included.
-
+{SPLIT if may_split else ""}
 {ticket}
 
 {_RULES}

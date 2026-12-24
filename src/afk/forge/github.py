@@ -19,7 +19,7 @@ query($owner: String!, $name: String!, $cursor: String) {
     issues(first: 50, after: $cursor, states: OPEN, orderBy: {field: CREATED_AT, direction: ASC}) {
       PAGE
       nodes {
-        number title body
+        number title body viewerDidAuthor
         parent { number }
         blockedBy(first: 100) { PAGE nodes { number } }
         labels(first: 100) { PAGE nodes { name } }
@@ -76,6 +76,7 @@ class Issue:
     blocked_by: frozenset[int] = frozenset()
     comments: tuple[Comment, ...] = ()
     pulls: tuple[tuple[int, str], ...] = ()  # number and OPEN, MERGED or CLOSED
+    mine: bool = False  # written by whoever reads it
 
 
 def ask_gh(query: str, variables: Mapping[str, str]) -> dict[str, Any]:
@@ -150,6 +151,7 @@ def _open(node: dict[str, Any]) -> Issue:
             for c in _all(node, "comments")
         ),
         pulls=_pulls(node),
+        mine=bool(node.get("viewerDidAuthor")),
     )
 
 

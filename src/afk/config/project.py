@@ -18,7 +18,7 @@ from afk.domain.tickets import Lane
 FILE = Path(".afk") / "config.toml"
 KNOWN: dict[str, set[str] | None] = {
     "project": {"key", "repo", "base"},
-    "policy": {"auto_merge", "architect_on_standard", "public_ok", "deploys"},
+    "policy": {"auto_merge", "architect_on_standard", "public_ok", "deploys", "copy_tickets"},
     "paths": {"sensitive", "cannot_undo"},
     "checks": {"commands", "minutes"},
     "import": {"levels"},
@@ -52,15 +52,16 @@ class Project:
     repo: str = ""  # owner/name on GitHub; empty: a project without GitHub
     auto_merge: frozenset[Lane] = AUTO_MERGE
     architect_on_standard: bool = True
-    # GitHub label -> the level an agent needs. Only the import uses it.
     base: str = "main"  # the branch that changes are merged into
     public_ok: bool = False  # the owner allows work although the repository is public
     deploys: bool = False  # a merge into the base branch deploys by itself
+    copy_tickets: bool = False  # to GitHub issues, one way
     sensitive: tuple[str, ...] = ()  # path patterns that make a ticket a careful one
     cannot_undo: tuple[str, ...] = ()  # and those whose merge waits for the owner
     checks: tuple[str, ...] = ()  # shell commands that must pass on every commit
     check_minutes: float = 30
     qa: Mapping[str, QaProfile] = field(default_factory=dict)
+    # GitHub label -> the level an agent needs. Only the import uses it.
     levels: Mapping[str, int] = field(default_factory=dict)
     agents: Mapping[str, Candidate] = field(default_factory=dict)
     # Who may work in a role, in the owner's order of preference.
@@ -144,6 +145,7 @@ def parse(doc: Mapping[str, object]) -> Project:
         base,
         _flag(policy, "public_ok"),
         _flag(policy, "deploys"),
+        _flag(policy, "copy_tickets"),
         _texts(tables["paths"], "paths", "sensitive"),
         _texts(tables["paths"], "paths", "cannot_undo"),
         _texts(tables["checks"], "checks", "commands"),

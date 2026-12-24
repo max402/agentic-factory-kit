@@ -24,6 +24,7 @@ class FakeGithub:
     pulls: list[dict[str, Any]] = field(default_factory=list)
     reviews: list[dict[str, Any]] = field(default_factory=list)
     runs: list[dict[str, Any]] = field(default_factory=list)
+    issues: list[dict[str, Any]] = field(default_factory=list)
     writes: list[tuple[str, str, str]] = field(default_factory=list)
     lose: set[str] = field(default_factory=set)  # writes whose answer gets lost once
     die: Callable[[], None] = lambda: None  # called before and after each write
@@ -43,6 +44,8 @@ class FakeGithub:
         return AsApp(self, app)
 
     def answer(self, app: str, method: str, path: str, body: Any) -> Any:  # noqa: ANN401
+        if path == "/graphql":
+            return {"data": {"repository": {"issues": self.issue_page(app, body["query"])}}}
         parts = urlsplit(path)
         assert parts.path.startswith(ROOT)
         place, query = parts.path.removeprefix(ROOT), parse_qs(parts.query)
@@ -64,6 +67,39 @@ class FakeGithub:
 
     def repository(self, **_: object) -> object:
         return {"private": self.private}
+
+    def issue_page(self, app: str, query: str) -> dict[str, Any]:
+        def nodes(found: list[Any]) -> dict[str, Any]:
+            return {"pageInfo": {"hasNextPage": False, "endCursor": ""}, "nodes": found}
+
+        state = "closed" if "states: CLOSED" in query else "open"
+        return nodes(
+            [
+                {
+                    "number": i["number"], "title": i["title"], "body": i["body"],
+                    "viewerDidAuthor": i["by"] == app, "parent": None, "stateReason": "COMPLETED",
+                    "closedAt": "2026-01-01T00:00:00Z", "blockedBy": nodes([]),
+                    "labels": nodes(i["labels"]), "comments": nodes([]),
+                    "closedByPullRequestsReferences": nodes([]),
+                }
+                for i in self.issues
+                if i["state"] == state
+            ]
+        )  # fmt: skip
+
+    def issue(self, number: str, **_: object) -> dict[str, Any]:
+        return dict(self.issues[int(number) - 1])
+
+    def new_issue(self, app: str, body: dict[str, Any], **_: object) -> dict[str, Any]:
+        made = {"number": len(self.issues) + 1, "by": app, "state": "open"} | body
+        made["labels"] = [{"name": x} for x in body["labels"]]
+        self.issues.append(made)
+        return dict(made)
+
+    def change_issue(self, number: str, body: dict[str, Any], **_: object) -> dict[str, Any]:
+        labels = {"labels": [{"name": x} for x in body["labels"]]} if "labels" in body else {}
+        self.issues[int(number) - 1] |= body | labels
+        return self.issue(number)
 
     def find(self, query: dict[str, list[str]], **_: object) -> object:
         branch = query["head"][0].partition(":")[2]
@@ -154,6 +190,9 @@ class FakeGithub:
 
 ROUTES = [
     (r"GET ", "repository"),
+    (r"GET /issues/(\d+)", "issue"),
+    (r"POST /issues", "new_issue"),
+    (r"PATCH /issues/(\d+)", "change_issue"),
     (r"GET /pulls", "find"),
     (r"POST /pulls", "open"),
     (r"GET /pulls/(\d+)", "pull"),

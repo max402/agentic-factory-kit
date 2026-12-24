@@ -68,6 +68,7 @@ def test_what_is_written_reads_the_same() -> None:
         "trunk",
         True,
         False,
+        True,
         ("login/*",),
         ("legal/*",),
         ("make test",),

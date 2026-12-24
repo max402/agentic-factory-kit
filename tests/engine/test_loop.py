@@ -3,7 +3,7 @@
 import json
 import random
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,12 +17,13 @@ from afk.domain.history import Ci
 from afk.domain.lifecycle import FINISHED, Role, State
 from afk.domain.planner import Action
 from afk.domain.staffing import Candidate
-from afk.domain.tickets import Criterion, Lane, Method, Priority, Proof, Size, Ticket
+from afk.domain.tickets import Criterion, Kind, Lane, Method, Priority, Proof, Size, Ticket
 from afk.domain.undo import Place
-from afk.engine.answers import SHAPED
+from afk.engine.answers import SHAPED, BadAnswerError, read_shape
 from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.loop import Loop
+from afk.engine.report import collect
 from afk.providers.tool import Outcome, Reply
 from afk.workspace.git import Change
 
@@ -270,6 +271,77 @@ def test_a_wish_is_worked_out_and_built_but_an_idea_is_not(board: Board, tmp_pat
     assert outside.merges == [wish]
     assert board.ticket(idea).state is State.IDEA
     assert [d.chosen for d in board.decisions()] == ["red"]
+
+
+def test_a_ticket_too_hard_for_the_developers_goes_to_a_senior(
+    board: Board, tmp_path: Path
+) -> None:
+    n = board.add(ticket(1, level=2), "me")
+    outside, roles = Outside(luck_of(1)), []
+    start = outside.start
+
+    def noted(task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        roles.append((task.role, task.level))
+        return start(task, picked)
+
+    outside.start = noted  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert outside.merges == [n]
+    assert roles[0] == (Role.SENIOR_DEV, 2)
+
+
+def split(outside: Outside, first: dict[str, object]) -> list[str]:
+    """The analyst answers `first` to the first wish and works out all later ones."""
+    plain, prompts = outside.answer, []
+
+    def answer(task: Task) -> dict[str, object]:
+        if task.role is Role.ANALYST and "Turn this wish" in task.prompt:
+            prompts.append(task.prompt)
+            if len(prompts) == 1:
+                return first
+        return plain(task)
+
+    outside.answer = answer  # type: ignore[method-assign]
+    return prompts
+
+
+def part(title: str, *after: int, criteria: Sequence[str] = ()) -> dict[str, object]:
+    return {"title": title, "story": f"I want {title}", "after": after, "criteria": criteria}
+
+
+def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) -> None:
+    proof = Proof(Method.CI, "test_a")
+    has = tuple(Criterion(f"AC{i}", f"It does {i}.", proof) for i in (1, 2))
+    big = board.add(Ticket(0, "A shop", criteria=has, priority=Priority.P2), "me")
+    waits = board.add(ticket(1, blocked_by=frozenset({big})), "me")
+    board.move(big, State.SHAPING, "me")
+    outside = Outside(luck_of(1))
+    parts = [part("list", criteria=["AC1"]), part("cart", 1, criteria=["AC2"])]
+    prompts = split(outside, {"why": "two weeks", "parts": parts})
+    run(board, outside, tmp_path)
+    one, two = [t for t in board.tickets().values() if t.part_of == big]
+    assert outside.merges == [one.number, two.number, waits]
+    assert (board.ticket(big).kind, board.ticket(big).state) == (Kind.EPIC, State.DONE)
+    assert (two.blocked_by, two.priority) == (frozenset({one.number}), Priority.P2)
+    assert "Split only if" in prompts[0]
+    assert "Split only if" not in prompts[1]
+    assert "A shop" in prompts[1]
+    assert collect(board, 0).split == [(big, "A shop", [one.number, two.number], "two weeks")]
+
+
+@pytest.mark.parametrize(
+    ("parts", "wrong"),
+    [
+        ([part("a", criteria=["AC1"])], "2 to 8 parts"),
+        ([part("a"), part("b")], "no part takes over AC1"),
+        ([part("a", 2, criteria=["AC1"]), part("b")], "can only come after"),
+        ([part("a", criteria=["AC1"]), part("b", criteria=["AC1"])], "more than one part"),
+        ([part("a", criteria=["AC1", "AC9"]), part("b")], "has no AC9"),
+    ],
+)
+def test_a_split_that_loses_something_is_refused(parts: list[object], wrong: str) -> None:
+    with pytest.raises(BadAnswerError, match=wrong):
+        read_shape(json.dumps({"parts": parts}), ["AC1"])
 
 
 def test_a_ticket_that_waits_for_something_is_left_alone(board: Board, tmp_path: Path) -> None:

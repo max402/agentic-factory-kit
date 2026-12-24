@@ -4,9 +4,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from afk.board.store import why_not_ready
-from afk.domain.lifecycle import FINISHED, State
+from afk.domain.lifecycle import FINISHED, Role, State
 from afk.domain.planner import ACTIONS, Action
-from afk.domain.staffing import ranked
+from afk.domain.staffing import for_level, ranked
 from afk.domain.tickets import Kind
 from afk.engine.crew import Crew
 from afk.engine.loop import WORDS, Loop
@@ -35,7 +35,11 @@ def forecast(loop: Loop, crew: Crew) -> Forecast:
                 continue
             taken |= dict.fromkeys(ticket.files, number)
         role = ACTIONS[step.action][0]
-        level = (ticket.level or 1) if step.action is Action.BUILD else 1
+        level = 1
+        if step.action is Action.BUILD:
+            devs, seniors = (crew.fit(r) for r in (Role.DEV, Role.SENIOR_DEV))
+            senior, level = for_level(devs, seniors, ticket.level or 1)
+            role = Role.SENIOR_DEV if senior else Role.DEV
         agents = crew.fit(role, level) if role else []
         free = ranked(agents, offers)
         blocked = "; ".join(f"{a.name}: {offers[a.name].blocked}" for a in agents)

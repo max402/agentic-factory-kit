@@ -19,6 +19,7 @@ from afk.domain.priority import settle_priorities as settle
 from afk.domain.tickets import Kind, Lane, Priority, Size, Ticket
 from afk.engine.crew import Nobody
 from afk.forge.github import GithubError, ask_gh, read_issues
+from afk.forge.issues import MOST
 from afk.forge.sync import ImportReport, MirrorPlan, import_issues, plan_mirror
 from afk.providers.tool import ToolError
 from afk.workspace.git import GitError
@@ -277,10 +278,10 @@ def _grouped(problems: Sequence[str]) -> str:
 
 
 def _sync(desk: Desk) -> int:
-    if not desk.args.dry_run:
-        print("afk: writing to GitHub is not built yet; use --dry-run", file=sys.stderr)
-        return 2
-    plan = plan_mirror(desk.board, read_issues(_repo(desk), ask_gh))
+    if desk.args.dry_run:
+        plan = plan_mirror(desk.board, read_issues(_repo(desk), ask_gh), desk.project.key)
+    else:
+        plan = work.copy_tickets(desk)
     desk.say(
         {
             "send": [
@@ -305,7 +306,11 @@ def _sync(desk: Desk) -> int:
 
 
 def _sync_words(desk: Desk, plan: MirrorPlan) -> str:
-    lines = [f"Dry run: {len(plan.send)} to send, nothing was written"]
+    lines = [
+        f"Dry run: {len(plan.send)} to send, nothing was written"
+        if desk.args.dry_run
+        else f"{sum(not s.private for s in plan.send[:MOST])} sent, the next `afk sync` goes on"
+    ]
     for s in plan.send:
         where = f"issue {s.issue}" if s.issue else "a new issue"
         held = f", held back because the text has {' and '.join(s.private)}" if s.private else ""

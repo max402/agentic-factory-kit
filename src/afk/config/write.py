@@ -18,7 +18,7 @@ def project_text(project: Project) -> str:
             {
                 "auto_merge": sorted(project.auto_merge),
                 "architect_on_standard": project.architect_on_standard,
-                **_changed(project, "public_ok", "deploys"),
+                **_changed(project, "public_ok", "deploys", "copy_tickets"),
             },
         ),
     ]

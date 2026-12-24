@@ -47,6 +47,19 @@ def able(pool: Sequence[Candidate], level: int) -> list[Candidate]:
     return [c for c in pool if c.level >= level]
 
 
+def for_level(
+    devs: Sequence[Candidate], seniors: Sequence[Candidate], level: int
+) -> tuple[bool, int]:
+    """Who writes the code: whether a senior, and the level to ask for.
+
+    If nobody has the level, the strongest there is tries it, because waiting helps nobody.
+    """
+    if able(devs, level):
+        return False, level
+    top = max((c.level for c in (*devs, *seniors)), default=1)
+    return not able(devs, min(level, top)), min(level, top)
+
+
 @dataclass(frozen=True)
 class Window:
     """One limit of a plan, such as the one for a week."""

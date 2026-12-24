@@ -9,6 +9,7 @@ from afk.domain.lifecycle import FINISHED, State
 
 MARK = "reported"
 UNPROVEN = "unproven"
+SPLIT = "split"
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class Report:
     trouble: list[tuple[int, str, str]]
     unproven: list[tuple[int, str, str]]
     found: list[tuple[int, str]]  # by afk, while it worked on something else
+    split: list[tuple[int, str, list[int], str]]
     states: dict[str, int]
     until: int  # what the coordinator gives back when it has told all of it
 
@@ -56,9 +58,18 @@ def collect(board: Board, after: int) -> Report:
             for e in news
             if e.what == "created" and tickets[e.ticket].discovered_from
         ],
+        [
+            (e.ticket, tickets[e.ticket].title, _numbers(e.detail["parts"]), e.why)
+            for e in news
+            if e.what == SPLIT
+        ],
         dict(Counter(t.state.value for t in tickets.values())),
         until,
     )
+
+
+def _numbers(value: object) -> list[int]:
+    return [int(v) for v in value] if isinstance(value, list) else []
 
 
 def words(r: Report, name: Callable[[int], str]) -> str:
@@ -72,6 +83,13 @@ def words(r: Report, name: Callable[[int], str]) -> str:
         (
             "Not proven after the merge",
             [f"{name(n)}  {t}: {why[:300]}" for n, t, why in r.unproven],
+        ),
+        (
+            "Split, because one ticket was too big",
+            [
+                f"{name(n)}  {title}: {', '.join(map(name, parts))}. {why}"
+                for n, title, parts, why in r.split
+            ],
         ),
         ("Found by afk", [f"{name(n)}  {title}" for n, title in r.found]),
         ("Put aside", [f"{name(n)}  {title}: {why}" for n, title, why in r.parked]),

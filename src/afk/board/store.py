@@ -19,7 +19,7 @@ from typing import Any
 from afk.board.form import FIXED, LINKS, from_data, to_data
 from afk.board.history import event_from_data, event_to_data
 from afk.domain.history import Event
-from afk.domain.lifecycle import State, move
+from afk.domain.lifecycle import FINISHED, State, move
 from afk.domain.priority import waits_for
 from afk.domain.proofs import required_profiles
 from afk.domain.readiness import Builder, readiness_problems
@@ -389,6 +389,18 @@ class Board:
             if to is State.READY:
                 _refuse_unless_ready(new)
             self._save(old, new, "moved", who, why)
+
+    def finish_epic(self, number: int, who: str, why: str) -> None:
+        """An epic goes through no states of its own; it is done when its parts are."""
+        with self.write():
+            old, parts = self.ticket(number), self.tickets().values()
+            if old.kind is not Kind.EPIC:
+                raise BoardError(f"{number} is no epic")
+            if still := [
+                t.number for t in parts if t.part_of == number and t.state not in FINISHED
+            ]:
+                raise BoardError(f"parts are open: {', '.join(map(str, still))}")
+            self._save(old, replace(old, state=State.DONE), "moved", who, why)
 
     def place(self, ticket: Ticket, who: str, why: str) -> list[str]:
         """Sets every field, whatever the state was, but no link. For the import only."""

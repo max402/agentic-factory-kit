@@ -3,6 +3,7 @@
 import difflib
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 
@@ -157,7 +158,7 @@ def _agree(board: Board, issues: Mapping[int, Issue]) -> None:
     names = {n: m.issue for n, m in now.items()} | {n: i.number for n, i in issues.items()}
     for number, issue in issues.items():
         mirror = Mirror(
-            number, issue.number, _hash(shown(tickets[number], tickets, names)), seen(issue)
+            number, issue.number, face_hash(shown(tickets[number], tickets, names)), seen(issue)
         )
         if now.get(number) != mirror:
             board.agree(mirror)
@@ -176,6 +177,9 @@ class Sending:
     shown: Face
     diff: str = ""
     private: tuple[str, ...] = ()  # why it is held back
+    seen: str = ""  # how the issue was when this was planned
+    reason: str | None = None  # why it is closed
+    managed: frozenset[str] = frozenset(MANAGED_LABELS)
 
 
 @dataclass
@@ -183,13 +187,43 @@ class MirrorPlan:
     send: list[Sending] = field(default_factory=list)
     edited: list[int] = field(default_factory=list)  # tickets whose issue was changed on GitHub
     unknown: list[int] = field(default_factory=list)  # open issues that no ticket belongs to
+    known: list[Mirror] = field(default_factory=list)  # afk wrote it and has not noted it yet
 
 
-def plan_mirror(board: Board, issues: Sequence[Issue]) -> MirrorPlan:
+_MARK = re.compile(r"\n*<!-- afk:(\S+)-(\d+) ([0-9a-f]{64}) -->\s*$")
+
+
+def mark(key: str, ticket: int, shown: Face) -> str:
+    return f"<!-- afk:{key}-{ticket} {face_hash(shown)} -->"
+
+
+def _marked(issue: Issue, key: str) -> tuple[int, bool]:
+    """The ticket it was made for, and whether it is still as afk wrote it. 0: not by afk."""
+    found = _MARK.search(issue.body)
+    if not found or found[1] != key:
+        return 0, False
+    return int(found[2]), seen(issue) == found[3]
+
+
+def plan_mirror(board: Board, issues: Sequence[Issue], key: str = "") -> MirrorPlan:
     """What a sync would do. It writes nothing, neither here nor on GitHub."""
     plan = MirrorPlan()
     by_number = {i.number: i for i in issues}
     tickets, mirrors = board.tickets(), board.mirrors()
+    of = {m.issue: n for n, m in mirrors.items()}
+    for one in issues:
+        number, untouched = _marked(one, key)
+        if not one.open and one.number in of:  # without its text there is no mark to see
+            number = of[one.number]
+            untouched = number in tickets and tickets[number].state in FINISHED
+            untouched = untouched and tickets[number].title == one.title
+        now = mirrors.get(number)
+        # Made by afk, but it died before it noted that. A stranger could write the mark as well.
+        lost = now is None and one.mine and number in tickets
+        late = now and now.issue == one.number and untouched and now.seen != seen(one)
+        if lost or late:
+            mirrors[number] = Mirror(number, one.number, "", seen(one))
+            plan.known.append(mirrors[number])
     names = {n: m.issue for n, m in mirrors.items()}
     for number, ticket in tickets.items():
         new = shown(ticket, tickets, names)
@@ -203,11 +237,22 @@ def plan_mirror(board: Board, issues: Sequence[Issue]) -> MirrorPlan:
         issue = by_number.get(mirror.issue)
         if issue is None or seen(issue) != mirror.seen:
             plan.edited.append(number)
-        elif _hash(new) != mirror.sent and (parts := _differs(new, issue)):
-            plan.send.append(_sending(number, issue.number, parts, new, issue.body))
+        elif face_hash(new) != mirror.sent and (parts := _differs(new, issue)):
+            sending = _sending(number, issue.number, parts, new, _plain(issue.body))
+            plan.send.append(replace(sending, seen=seen(issue), reason=_reason(ticket)))
     known = set(names.values())
     plan.unknown = [i.number for i in issues if i.open and i.number not in known]
     return plan
+
+
+def _reason(ticket: Ticket) -> str | None:
+    if ticket.state not in FINISHED:
+        return "reopened"
+    return "completed" if ticket.state is State.DONE else "not_planned"
+
+
+def _plain(body: str) -> str:
+    return _MARK.sub("", body)
 
 
 def _differs(new: Face, issue: Issue) -> tuple[str, ...]:
@@ -215,7 +260,7 @@ def _differs(new: Face, issue: Issue) -> tuple[str, ...]:
     # The text of a closed issue is not read, and nobody needs it to be brought up to date.
     parts = {
         "title": new.title != now.title,
-        "body": issue.open and new.body != now.body,
+        "body": issue.open and new.body != _plain(now.body),
         "state": new.open != now.open,
         "labels": issue.open and new.labels != now.labels,
     }
@@ -239,10 +284,12 @@ def shown(ticket: Ticket, tickets: Mapping[int, Ticket], issues: Mapping[int, in
 
 def seen(issue: Issue) -> str:
     """The part of an issue that the board writes, as it is on GitHub now."""
+    if not issue.open:  # it is read without its text and labels
+        return face_hash(Face(issue.title, "", open=False, labels=frozenset()))
     labels = issue.labels & MANAGED_LABELS
-    return _hash(Face(issue.title, issue.body, issue.open, labels))
+    return face_hash(Face(issue.title, _plain(issue.body), issue.open, labels))
 
 
-def _hash(what: Face) -> str:
+def face_hash(what: Face) -> str:
     data = [what.title, what.body, what.open, sorted(what.labels)]
     return hashlib.sha256(json.dumps(data).encode()).hexdigest()

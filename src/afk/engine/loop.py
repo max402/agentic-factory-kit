@@ -42,13 +42,13 @@ from afk.domain.priority import open_blockers, queue_key, settle_priorities
 from afk.domain.proofs import required_profiles
 from afk.domain.review import Status, Verdict, Word, blocks_anyway, dropped_causes, judge
 from afk.domain.review import answer_problems as problems_of
-from afk.domain.staffing import Candidate, independent
+from afk.domain.staffing import Candidate, for_level, independent
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
 from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
 from afk.engine import answers, prompts
 from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
-from afk.engine.report import UNPROVEN
+from afk.engine.report import SPLIT, UNPROVEN
 from afk.machine.processes import end_left_over
 from afk.providers.tool import Outcome
 from afk.workspace.git import Workspace
@@ -135,6 +135,7 @@ class Loop:
     say: Callable[[str], None] = print
     forge: Forge | None = None
     guarded: tuple[str, ...] = ()  # more path patterns whose merge waits for the owner
+    aside: Callable[[], None] = lambda: None  # done in each round and never waits
     has_room: Callable[[], bool] = lambda: True  # on the disk, for one more checkout
     pool: ThreadPoolExecutor | None = None  # None: one after the other, for tests
     running: dict[int, Future[Apply]] = field(default_factory=dict)
@@ -169,6 +170,7 @@ class Loop:
 
     def round(self, *, start: bool = True) -> bool:
         """Takes in what has ended and starts what can start. False: nothing happened."""
+        self.aside()
         ended = [n for n, future in self.running.items() if future.done()]
         for number in ended:
             self._take_in(number, self.running.pop(number))
@@ -183,7 +185,8 @@ class Loop:
             if step.action is Action.BUILD and not self.starts(ticket, step, self.board.tickets()):
                 continue
             started = self._go(ticket, step) or started
-        return bool(ended) or started
+        over = self._end_epics()
+        return bool(ended) or started or over
 
     def queue(self) -> list[tuple[Ticket, Step]]:
         """What can happen now, the most important first."""
@@ -217,7 +220,8 @@ class Loop:
             return ticket.number in self._stale or not self._is_asked(ticket, step)
         if step.action is Action.SHAPE:
             # An idea stays one until somebody wants it.
-            return ticket.state is State.SHAPING and self.has_room()
+            wanted = ticket.state is State.SHAPING and not open_blockers(ticket, tickets)
+            return wanted and self.has_room()  # what it waits for may change how to do it
         if step.action is Action.RUN_QA:
             return self._can_try(step.qa_profile)
         if step.action is Action.NOTHING:
@@ -271,6 +275,8 @@ class Loop:
             return f"waits for {', '.join(map(self.name, others))}, which change the same files"
         if got.action is Action.SHAPE and ticket.state is State.IDEA:
             return "an idea; `--state shaping` makes afk work it out"
+        if got.action is Action.SHAPE and (others := open_blockers(ticket, tickets)):
+            return f"is worked out after {', '.join(map(self.name, others))}"
         if got.action is Action.RUN_QA and not self._can_try(got.qa_profile):
             return f"nobody can run the QA profile {got.qa_profile}; see [qa] and [roles]"
         if got.action is Action.WAIT and got.waiting is Waiting.DEPENDENCIES:
@@ -510,10 +516,12 @@ class Loop:
     def _write(self, ticket: Ticket, step: Step, s: Situation, logs: Path, tries: int) -> Work:
         n, text = ticket.number, prompts.ticket_text(ticket, self.name(ticket.number))
         senior = step.action is Action.SENIOR_ATTEMPT
-        role = Role.SENIOR_DEV if senior else Role.DEV
-        pool = self.project.roles.get(role, ())
-        strongest = max((c.level for c in pool), default=1)
+        devs, seniors = (self.project.roles.get(r, ()) for r in (Role.DEV, Role.SENIOR_DEV))
+        strongest = max((c.level for c in (seniors if senior else devs)), default=1)
         level = max(ticket.level or 1, strongest if tries else 1)  # after a failure a stronger one
+        if not senior:
+            senior, level = for_level(devs, seniors, level)
+        role = Role.SENIOR_DEV if senior else Role.DEV
         events = self.board.events(n)
         words = self._words(events, "")
         findings, output = _to_settle(events), _failed_output(events, s.record.commit)
@@ -901,7 +909,14 @@ class Loop:
             for name, p in self.project.qa.items()
             if self._can_try(name)
         }
-        prompt = prompts.shape(prompts.ticket_text(ticket, self.name(n)), wrong, profiles)
+        parent = ticket.part_of
+        may_split = not (parent and _last(self.board.events(parent), SPLIT))
+        text = prompts.ticket_text(ticket, self.name(n))
+        if parent:
+            whole = prompts.ticket_text(self.board.ticket(parent), self.name(parent))
+            text += f"\n\nIt is one part of this bigger one. Work out only the part.\n\n{whole}"
+        prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
+        has = [c.id for c in ticket.criteria]
 
         def work() -> Apply:
             try:
@@ -910,7 +925,11 @@ class Loop:
                 turn[1].set()
                 raise
             done = self._run(Task(Role.ANALYST, prompt, path, 1, (), logs), turn)
-            shaped = answers.read_shape(done.reply.text)
+            shaped = answers.read_shape(done.reply.text, has, may_split=may_split)
+            if shaped.parts and self.work.started(n):
+                raise answers.BadAnswerError("work on it has begun, so it is not split any more")
+            if shaped.parts:
+                return lambda: self._split(ticket, done, shaped)
             fields = from_data(shaped.fields)
             wanted = required_profiles(fields["criteria"])  # type: ignore[arg-type]
             if unknown := [p for p in wanted if p not in profiles]:
@@ -918,6 +937,42 @@ class Loop:
             return lambda: self._shaped(n, done, shaped)
 
         return work
+
+    def _levels(self) -> int:
+        """The highest level that somebody here can build."""
+        roles = self.project.roles
+        writers = (*roles.get(Role.DEV, ()), *roles.get(Role.SENIOR_DEV, ()))
+        return max((c.level for c in writers), default=1)
+
+    def _split(self, ticket: Ticket, done: Done, shaped: answers.Shaped) -> None:
+        """The ticket stays as the frame around its parts and ends with the last of them."""
+        n, who, made = ticket.number, done.agent.name, list[int]()
+        self._note_run(n, Role.ANALYST, done)
+        self.board.edit(n, {"kind": Kind.EPIC}, who, shaped.why)
+        for part in shaped.parts:
+            new = Ticket(
+                0, part.title, ticket.kind, story=part.story,
+                criteria=tuple(c for c in ticket.criteria if c.id in part.criteria),
+                out_of_scope=ticket.out_of_scope, lane=ticket.lane, priority=ticket.priority,
+                blocked_by=frozenset(made[a] for a in part.after), part_of=n,
+            )  # fmt: skip
+            made.append(self.board.add(new, who, f"a part of {self.name(n)}"))
+            self.board.move(made[-1], State.SHAPING, WHO, "a part of it")
+        self.board.note(n, who, SPLIT, shaped.why, {"parts": made})
+        self.work.remove(n)
+
+    def _end_epics(self) -> bool:
+        """Those that afk made, when all their parts have ended."""
+        tickets, ended = self.board.tickets(), False
+        for n, epic in tickets.items():
+            parts = [t for t in tickets.values() if t.part_of == n]
+            over = parts and all(t.state in FINISHED for t in parts)
+            if epic.kind is not Kind.EPIC or epic.state in FINISHED or not over:
+                continue
+            if _last(self.board.events(n), SPLIT):  # an epic of the owner may get more tickets
+                self.board.finish_epic(n, WHO, "all its parts have ended")
+                ended = True
+        return ended
 
     def _shaped(self, n: int, done: Done, shaped: answers.Shaped) -> None:
         who = done.agent.name
