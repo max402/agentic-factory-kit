@@ -9,6 +9,8 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from afk.domain.history import (
+    OWNER_ONLY,
+    AfkDecided,
     ArchitectReviewed,
     BranchMoved,
     Ci,
@@ -59,7 +61,7 @@ class World:
     commits: int = 0
     answers: int = 0
     waits: int = 0
-    broken: int = 0
+    risk: str = ""
     done: Counter[Action] = field(default_factory=Counter)
 
     def situation(self) -> Situation:
@@ -69,7 +71,7 @@ class World:
             add_up(self.history),
             self.ci,
             self.profiles,
-            environment_tries=self.broken,
+            cannot_undo=self.risk,
             auto_merge=self.auto_merge,
             architect_on_standard=self.architect,
         )
@@ -155,6 +157,7 @@ class World:
         record = add_up(self.history)
         assert record.approved or record.accepted
         assert record.accepted or self.lane in self.auto_merge
+        assert record.allowed or not self.risk
         assert self.ci is not Ci.FAILED
         if self.chance(False, True) and self.waits < ENOUGH // 10:
             self.waits += 1
@@ -175,15 +178,24 @@ class World:
         grant = self.chance(*Grant)
         assert isinstance(grant, Grant)
         self.history.append(OwnerAnswered(grant))
-        self.broken = 0
+
+    def on_decide(self, _: Step) -> None:
+        assert self.done[Action.DECIDE] == 1
+        grant = self.chance(*(g for g in Grant if g not in OWNER_ONLY))
+        assert isinstance(grant, Grant)
+        self.history.append(AfkDecided(grant))
+
+    def on_park(self, _: Step) -> None:
+        assert self.state is State.PARKED
 
     def on_wait(self, step: Step) -> None:
         """What the ticket waits for happens."""
         if step.waiting is Waiting.CI:
-            got = self.chance(Ci.GREEN, Ci.GREEN, Ci.FAILED, Ci.ENVIRONMENT)
+            broken = [Ci.ENVIRONMENT] if self.waits < ENOUGH // 10 else []
+            self.waits += 1
+            got = self.chance(Ci.GREEN, Ci.GREEN, Ci.FAILED, *broken)
             assert isinstance(got, Ci)
             self.ci = got
-            self.broken = self.broken + 1 if got is Ci.ENVIRONMENT else 0
         elif self.ci is Ci.ENVIRONMENT:
             self.ci = Ci.PENDING
         else:
@@ -203,6 +215,7 @@ class World:
     profiles=st.sampled_from([(), ("smoke",), ("smoke", "web")]),
     auto_merge=st.sampled_from([AUTO_MERGE, frozenset({Lane.FAST}), frozenset[Lane]()]),
     architect=st.booleans(),
+    risk=st.sampled_from(["", "it drops a table"]),
 )
 def test_every_ticket_comes_to_an_end_within_its_limits(
     lane: Lane,
@@ -210,8 +223,9 @@ def test_every_ticket_comes_to_an_end_within_its_limits(
     profiles: tuple[str, ...],
     auto_merge: frozenset[Lane],
     architect: bool,
+    risk: str,
 ) -> None:
-    world = World(data.draw, lane, profiles, auto_merge, architect)
+    world = World(data.draw, lane, profiles, auto_merge, architect, risk=risk)
     for _ in range(ENOUGH):
         step = next_step(world.situation())
         if step.action is Action.NOTHING:
@@ -230,5 +244,5 @@ def test_every_ticket_comes_to_an_end_within_its_limits(
             assert not world.done[Action.SENIOR_ATTEMPT]
         if world.lane is Lane.FAST:
             # Sent back by the owner, a ticket gets that repair and then its own one again.
-            assert world.done[Action.REPAIR] <= 1 + 2 * world.answers
-    assert world.state in FINISHED
+            assert world.done[Action.REPAIR] <= 1 + 2 * (world.answers + world.done[Action.DECIDE])
+    assert world.state in FINISHED | {State.PARKED}

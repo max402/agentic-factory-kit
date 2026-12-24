@@ -31,7 +31,7 @@ class Verdict(StrEnum):
     APPROVED = "approved"
     CHANGES_REQUESTED = "changes_requested"
     SENIOR = "senior"  # the second pass hands the repair to the senior, without a request
-    OWNER = "owner"  # the last pass failed, the owner decides
+    OWNER = "owner"  # the last pass failed and there is no senior attempt
     # These use up no pass:
     AWAITING_SENIOR = "awaiting_senior"  # the last pass goes on after the senior attempt
     EVIDENCE_HOLD = "evidence_hold"  # a proof is missing
@@ -122,7 +122,7 @@ def judge(  # noqa: PLR0913  each one is a fact of the review
     """What a finished review pass leads to.
 
     `known` has the causes of earlier passes. There is never a third request: a last pass that still
-    blocks waits for the one senior attempt or goes to the owner.
+    blocks waits for the one senior attempt or for a decision.
     """
     if not blocks:
         return Judgement(Verdict.APPROVED, "nothing blocks")
@@ -131,7 +131,7 @@ def judge(  # noqa: PLR0913  each one is a fact of the review
             return Judgement(
                 Verdict.AWAITING_SENIOR, "the last pass still blocks: one senior attempt first"
             )
-        return Judgement(Verdict.OWNER, "the last pass still blocks: the owner decides")
+        return Judgement(Verdict.OWNER, "the last pass still blocks")
     if pass_number == 1:
         return Judgement(Verdict.CHANGES_REQUESTED, "request 1 of 2: everything that blocks")
     so_far = progress([c for c in causes if c.id in known], flaw)

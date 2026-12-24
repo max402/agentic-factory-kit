@@ -93,7 +93,7 @@ def test_one_agent_tried(shop: Path, afk: Run) -> None:
     assert said.startswith("b: ok")
     assert said.endswith("well done\n")
     code, said = afk("agents", "try", "reviewer", "Look", "--author", "b")
-    assert (code, "the owner decides" in said) == (1, True)
+    assert (code, "not independent of the author" in said) == (0, True)
     assert "there is no agent c" in afk("agents", "try", "reviewer", "Look", "--author", "c")[1]
 
 

@@ -13,7 +13,7 @@ FAST_MAX_LINES = 80
 @dataclass(frozen=True)
 class LaneRules:
     architect_reviews: bool | None  # None: the project's configuration decides
-    senior_attempt: bool  # after the review limit; without it the owner decides
+    senior_attempt: bool  # after the review limit; without it afk decides
 
 
 LANES: dict[Lane, LaneRules] = {

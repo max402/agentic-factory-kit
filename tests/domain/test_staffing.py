@@ -1,6 +1,15 @@
 import pytest
 
-from afk.domain.staffing import Candidate, Offer, Window, able, offer, ranked, reviewers
+from afk.domain.staffing import (
+    Candidate,
+    Offer,
+    Window,
+    able,
+    independent,
+    offer,
+    ranked,
+    reviewers,
+)
 
 SMALL = Candidate("small", "model-a", 1)
 MIDDLE = Candidate("middle", "model-b", 2, "high")
@@ -17,9 +26,9 @@ POOL = (STRONG_HARDER, SMALL, MIDDLE, STRONG)
         ([MIDDLE], [STRONG_HARDER, STRONG]),
         ([SMALL, MIDDLE, SMALL], [STRONG_HARDER, STRONG]),
         ([OTHER_STRONG], [STRONG_HARDER, STRONG]),
-        # More effort does not make it another model.
-        ([SMALL, STRONG], []),
-        ([OTHER_STRONG, STRONG], []),
+        # More effort does not make it another model. Then the strongest of the pool do it.
+        ([SMALL, STRONG], [STRONG_HARDER, STRONG]),
+        ([OTHER_STRONG, STRONG], [STRONG_HARDER, STRONG]),
     ],
 )
 def test_stronger_ones_review_or_another_model_of_the_same_level(
@@ -31,6 +40,15 @@ def test_stronger_ones_review_or_another_model_of_the_same_level(
 def test_a_change_without_an_author_is_a_mistake() -> None:
     with pytest.raises(ValueError, match="author"):
         reviewers(POOL, [])
+
+
+def test_the_report_can_tell_who_is_independent() -> None:
+    assert independent(STRONG, [MIDDLE, SMALL])
+    assert independent(STRONG, [OTHER_STRONG])
+    assert not independent(STRONG_HARDER, [STRONG])
+    assert not independent(MIDDLE, [STRONG])
+    assert reviewers([SMALL, MIDDLE], [STRONG]) == [MIDDLE]
+    assert reviewers([], [STRONG]) == []
 
 
 def test_a_level_leaves_out_the_weaker_ones() -> None:

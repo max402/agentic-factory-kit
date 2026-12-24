@@ -17,18 +17,30 @@ class Candidate:
 
 
 def reviewers(pool: Sequence[Candidate], authors: Collection[Candidate]) -> list[Candidate]:
-    """Who of the pool may review the change, in the pool's order. Empty: the owner decides.
+    """Who of the pool may review the change, in the pool's order. Empty: the pool is.
 
     `authors` are all who wrote a part of it, a senior included. When nobody in the pool is
-    stronger, another model of the same level may do it.
+    stronger, another model of the same level may do it. If there is none either, the strongest of
+    the pool do, and the report says so, see `independent`.
     """
     if not authors:
         raise ValueError("a change has at least one author")
     strongest = max(a.level for a in authors)
+    top = max((c.level for c in pool), default=0)
+    return (
+        [c for c in pool if c.level > strongest]
+        or [c for c in pool if independent(c, authors)]
+        or [c for c in pool if c.level == top]
+    )
+
+
+def independent(reviewer: Candidate, authors: Collection[Candidate]) -> bool:
+    """Stronger than every author, or another model of the same level."""
+    strongest = max(a.level for a in authors)
     models = {a.model for a in authors}
-    return [c for c in pool if c.level > strongest] or [
-        c for c in pool if c.level == strongest and c.model not in models
-    ]
+    return reviewer.level > strongest or (
+        reviewer.level == strongest and reviewer.model not in models
+    )
 
 
 def able(pool: Sequence[Candidate], level: int) -> list[Candidate]:

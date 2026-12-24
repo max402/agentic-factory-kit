@@ -22,13 +22,14 @@ from afk.domain.tickets import Lane
 
 MAX_EMPTY_BUILDS = 2
 MAX_FRUITLESS_QA = 2
-MAX_ENVIRONMENT_TRIES = 3
 
 
 class Action(StrEnum):
     NOTHING = "nothing"
     WAIT = "wait"
     ASK_OWNER = "ask_owner"
+    DECIDE = "decide"
+    PARK = "park"
     SHAPE = "shape"
     BUILD = "build"
     REPAIR = "repair"
@@ -46,6 +47,8 @@ ACTIONS: dict[Action, tuple[Role | None, State | None]] = {
     Action.NOTHING: (None, None),
     Action.WAIT: (None, None),
     Action.ASK_OWNER: (Role.OWNER, None),
+    Action.DECIDE: (Role.ANALYST, None),
+    Action.PARK: (Role.SCRIPT, State.PARKED),
     Action.SHAPE: (Role.ANALYST, State.SHAPING),
     Action.BUILD: (Role.DEV, State.BUILDING),
     Action.REPAIR: (Role.DEV, State.REPAIRING),
@@ -81,8 +84,8 @@ class Situation:
     qa_profiles: tuple[str, ...] = ()  # required by the ticket
     open_blockers: tuple[int, ...] = ()
     open_question: str = ""
-    # Tries in a row that the environment of CI or QA broke, since the owner's last answer.
-    environment_tries: int = 0
+    # What makes the merge impossible to undo, see `undo`. Then the owner decides about it.
+    cannot_undo: str = ""
     # From the project's configuration.
     auto_merge: frozenset[Lane] = AUTO_MERGE
     architect_on_standard: bool = True
@@ -130,7 +133,21 @@ def next_step(s: Situation) -> Step:
 
 
 def _ask(reason: str) -> Step:
+    """Only for a merge that cannot be undone or that the project leaves to the owner."""
     return Step(Action.ASK_OWNER, reason, Waiting.OWNER)
+
+
+def _stuck(s: Situation, reason: str) -> Step:
+    """afk decides by itself, once for each ticket. After that the ticket rests in the report."""
+    if s.record.decided:
+        return Step(Action.PARK, f"{reason}; afk has already decided once")
+    return Step(Action.DECIDE, reason)
+
+
+def _merge(s: Situation, reason: str) -> Step:
+    if s.cannot_undo and not s.record.allowed:
+        return _ask(f"{reason}, but the merge cannot be undone: {s.cannot_undo}")
+    return Step(Action.MERGE, reason)
 
 
 def _wait(waiting: Waiting, reason: str) -> Step:
@@ -145,7 +162,7 @@ def _outside_the_loop(s: Situation) -> Step | None:
     if s.state is State.VERIFYING:
         return Step(Action.VERIFY, "merged; the criteria for after the merge are checked")
     if s.open_question:
-        return _ask(s.open_question)
+        return Step(Action.DECIDE, s.open_question)
     if s.state in (State.IDEA, State.SHAPING):
         return Step(Action.SHAPE, "the ticket is not ready yet")
     return None
@@ -160,7 +177,7 @@ def _before_the_build(s: Situation) -> Step | None:
     if s.record.commit:
         return None
     if s.record.empty_builds >= MAX_EMPTY_BUILDS:
-        return _ask(f"{s.record.empty_builds} builds in a row ended without a commit")
+        return _stuck(s, f"{s.record.empty_builds} builds in a row ended without a commit")
     return Step(Action.BUILD, "nothing is built yet")
 
 
@@ -182,23 +199,17 @@ def _known_repair(s: Situation) -> Step | None:
     return None
 
 
-def _broken_environment(s: Situation, why: str) -> Step:
-    if s.environment_tries >= MAX_ENVIRONMENT_TRIES:
-        return _ask(f"{why}, {s.environment_tries} times in a row")
-    return _wait(Waiting.ENVIRONMENT, why)
-
-
 def _ci(s: Situation) -> Step | None:
     if s.ci is Ci.PENDING:
         return _wait(Waiting.CI, "CI is still running")
     if s.ci is Ci.ENVIRONMENT:
-        return _broken_environment(s, "the CI system failed, not the change")
+        return _wait(Waiting.ENVIRONMENT, "the CI system failed, not the change")
     return None
 
 
 def _accepted(s: Situation) -> Step | None:
     if s.record.accepted and s.ci is not Ci.FAILED:
-        return Step(Action.MERGE, "the owner accepted this commit")
+        return _merge(s, "the owner accepted this commit")
     return None
 
 
@@ -225,11 +236,11 @@ def _qa(s: Situation) -> Step | None:
     if result is QaResult.FAIL:
         return None  # a result for the next review, not a reason to wait
     if result is QaResult.ENVIRONMENT:
-        return _broken_environment(s, f"{profile} failed because of its environment")
+        return _wait(Waiting.ENVIRONMENT, f"{profile} failed because of its environment")
     if result is QaResult.UNSUPPORTED:
         return _wait(Waiting.QA_MACHINE, f"{profile} cannot run on this machine")
     if r.fruitless_qa.get(profile, 0) >= MAX_FRUITLESS_QA:
-        return _ask(f"{profile} ran {r.fruitless_qa[profile]} times and proved nothing")
+        return _stuck(s, f"{profile} ran {r.fruitless_qa[profile]} times and proved nothing")
     return Step(Action.RUN_QA, f"{profile} has no result for this commit", qa_profile=profile)
 
 
@@ -242,14 +253,14 @@ def _holds(s: Situation) -> Step | None:
     r = s.record
     hold = r.hold.verdict if r.hold else None
     if hold is Verdict.SCOPE_HOLD:
-        return _ask("the review found the ticket itself unclear")
+        return _stuck(s, "the review found the ticket itself unclear")
     if hold is Verdict.EVIDENCE_HOLD and r.hold and r.hold.ci is s.ci:
         # QA has already run. Nothing else will bring a new proof for this commit.
-        return _ask("the review needs a proof that neither CI nor a QA profile brings")
+        return _stuck(s, "the review needs a proof that neither CI nor a QA profile brings")
     if r.passes == 0:
         return Step(Action.REVIEW, "first review: everything that blocks")
     if r.verdict is Verdict.OWNER:
-        return _ask("the last review still blocks after the limit")
+        return _stuck(s, "the last review still blocks after the limit")
     # The newest word counts: a handover to the senior outranks an older approval.
     if hold is Verdict.AWAITING_SENIOR or r.verdict is Verdict.SENIOR:
         return _senior(s, "the review handed the repair to the senior")
@@ -261,13 +272,13 @@ def _after_approval(s: Situation) -> Step | None:
     if r.verdict is not Verdict.APPROVED:
         return None
     if not r.approved:
-        return _review_again(s, "there are commits after the approval", _ask)
+        return _review_again(s, "there are commits after the approval")
     if s.ci is Ci.FAILED:
-        return _review_again(s, "CI is red on the approved commit", lambda why: _senior(s, why))
+        return _review_again(s, "CI is red on the approved commit", _senior)
     profile = _missing_profile(s)
     if profile:
         why = f"{profile} failed on the approved commit"
-        return _review_again(s, why, lambda why: _senior(s, why))
+        return _review_again(s, why, _senior)
     lane = LANES[s.lane]
     architect = (
         s.architect_on_standard if lane.architect_reviews is None else lane.architect_reviews
@@ -276,29 +287,31 @@ def _after_approval(s: Situation) -> Step | None:
         return Step(Action.ARCHITECT_REVIEW, "approved; the architect looks at it next")
     if not architect or r.architect_approved:
         if s.lane in s.auto_merge:
-            return Step(Action.MERGE, "approved")
+            return _merge(s, "approved")
         return _ask("approved; the owner decides about the merge")
     # A repair needs one more pass afterwards. Without both, a second round of reviews would begin.
     if r.repairs < MAX_REPAIRS and r.passes < MAX_PASSES:
         return Step(Action.REPAIR, "the architect asks for changes")
-    return _ask("the architect asks for changes and the review budget is spent")
+    return _stuck(s, "the architect asks for changes and the review budget is spent")
 
 
-def _review_again(s: Situation, why: str, otherwise: Callable[[str], Step]) -> Step:
+def _review_again(
+    s: Situation, why: str, otherwise: Callable[[Situation, str], Step] = _stuck
+) -> Step:
     if s.record.passes < MAX_PASSES:
         return Step(Action.REVIEW, f"{why}; review {s.record.passes + 1} looks at it")
-    return otherwise(f"{why} and the review budget is spent")
+    return otherwise(s, f"{why} and the review budget is spent")
 
 
 def _after_requests(s: Situation) -> Step:
     r = s.record
     if r.repair_owed and r.repairs >= MAX_REPAIRS:
-        return _ask("changes are requested, but both repairs are spent")
+        return _stuck(s, "changes are requested, but both repairs are spent")
     if r.repair_owed:
         return Step(Action.REPAIR, f"answers request {r.requests} of {MAX_REQUESTS}")
     if r.requests >= MAX_REQUESTS and s.ci is Ci.FAILED:
         return _senior(s, "CI is red after the second repair")
-    return _review_again(s, "the repair is done", _ask)
+    return _review_again(s, "the repair is done")
 
 
 def _senior(s: Situation, why: str) -> Step:
@@ -306,7 +319,7 @@ def _senior(s: Situation, why: str) -> Step:
         return Step(Action.REVIEW, "last review, of the senior's repair")
     if senior_available(s):
         return Step(Action.SENIOR_ATTEMPT, why)
-    return _ask(f"{why}; there is no senior attempt left")
+    return _stuck(s, f"{why}; there is no senior attempt left")
 
 
 def senior_available(s: Situation) -> bool:

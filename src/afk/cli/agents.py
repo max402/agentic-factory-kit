@@ -12,7 +12,7 @@ from pathlib import Path
 from afk.config.machine import load_machine, machine_file, state_folder
 from afk.config.project import ConfigError, load, main_checkout
 from afk.domain.lifecycle import Role
-from afk.domain.staffing import Candidate, Offer
+from afk.domain.staffing import Candidate, Offer, independent
 from afk.engine.crew import Crew, Task
 from afk.machine.slots import run_heavy
 from afk.providers.tool import Outcome
@@ -80,6 +80,8 @@ def try_one(args: argparse.Namespace) -> int:
     else:
         used = f"{reply.input_tokens} tokens in, {reply.output_tokens} out"
         print(f"{done.agent.name}: {reply.outcome}, {used}\nLogs: {done.logs}\n")
+        if authors and not independent(done.agent, authors):
+            print("Note: it is not independent of the author. Nobody better is in the pool.\n")
         print(reply.text or reply.error)
     return 0 if reply.outcome is Outcome.OK else 1
 

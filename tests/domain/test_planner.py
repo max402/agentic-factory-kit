@@ -3,6 +3,7 @@ from dataclasses import replace
 import pytest
 
 from afk.domain.history import (
+    AfkDecided,
     ArchitectReviewed,
     BranchMoved,
     Ci,
@@ -20,7 +21,6 @@ from afk.domain.history import (
 from afk.domain.lifecycle import Role, State
 from afk.domain.planner import (
     ACTIONS,
-    MAX_ENVIRONMENT_TRIES,
     Action,
     Situation,
     Step,
@@ -75,7 +75,7 @@ def test_the_state_decides_before_and_after_the_work(state: State, action: Actio
 
 def test_an_open_question_comes_before_any_work() -> None:
     got = next_step(Situation(State.READY, open_question="Which colour?"))
-    assert (got.action, got.reason) == (Action.ASK_OWNER, "Which colour?")
+    assert (got.action, got.reason) == (Action.DECIDE, "Which colour?")
     # A merged or finished ticket has nothing left to ask about.
     assert next_step(Situation(State.DONE, open_question="?")).action is Action.NOTHING
 
@@ -87,7 +87,7 @@ def test_open_blockers_are_waited_for() -> None:
 
 def test_builds_without_a_commit_do_not_go_on_forever() -> None:
     assert step(Worked(), state=State.READY).action is Action.BUILD
-    assert step(Worked(), Worked(), state=State.READY).action is Action.ASK_OWNER
+    assert step(Worked(), Worked(), state=State.READY).action is Action.DECIDE
     answered = OwnerAnswered(Grant.GO_ON)
     assert step(Worked(), Worked(), answered, state=State.READY).action is Action.BUILD
 
@@ -111,7 +111,7 @@ def test_the_whole_ladder() -> None:
     last = step(*waiting, *SENIOR_DONE)
     assert (last.action, last.reason) == (Action.REVIEW, "last review, of the senior's repair")
     lost = (*waiting, *SENIOR_DONE, Reviewed(Verdict.OWNER, "s1"))
-    assert step(*lost).action is Action.ASK_OWNER
+    assert step(*lost).action is Action.DECIDE
 
 
 def test_a_fresh_budget_starts_with_a_review() -> None:
@@ -126,7 +126,7 @@ def test_the_second_pass_can_hand_over_to_the_senior() -> None:
     running = step(*handed, SeniorMoved(Senior.RUNNING), ci=Ci.FAILED, qa=("smoke",))
     assert running.waiting is Waiting.SENIOR  # nothing else starts meanwhile
     unable = (SeniorMoved(Senior.RUNNING), SeniorMoved(Senior.UNABLE))
-    assert step(*handed, *unable).action is Action.ASK_OWNER
+    assert step(*handed, *unable).action is Action.DECIDE
     interrupted = (SeniorMoved(Senior.RUNNING), SeniorMoved(Senior.AVAILABLE))
     assert step(*handed, *interrupted).action is Action.SENIOR_ATTEMPT
 
@@ -170,16 +170,11 @@ def test_a_repair_that_is_owed_anyway_does_not_wait_for_ci(ci: Ci) -> None:
     assert step(*REQUEST_1, OwnerAnswered(Grant.ACCEPT), ci=ci).action is Action.WAIT
 
 
-def test_a_broken_environment_goes_to_the_owner_after_some_tries() -> None:
+def test_a_broken_environment_is_tried_again_and_asks_nobody() -> None:
     ci = Situation(State.CHECKING, record=add_up([BUILT]), ci=Ci.ENVIRONMENT)
     broken = add_up([BUILT, QaRan("smoke", QaResult.ENVIRONMENT, "h1")])
     qa = Situation(State.CHECKING, record=broken, ci=Ci.GREEN, qa_profiles=("smoke",))
-    for s in (ci, qa):
-        last_wait = replace(s, environment_tries=MAX_ENVIRONMENT_TRIES - 1)
-        assert next_step(last_wait).waiting is Waiting.ENVIRONMENT
-        got = next_step(replace(s, environment_tries=MAX_ENVIRONMENT_TRIES))
-        assert got.action is Action.ASK_OWNER
-        assert "3 times in a row" in got.reason
+    assert next_step(ci).waiting is next_step(qa).waiting is Waiting.ENVIRONMENT
 
 
 def test_red_ci_before_the_first_review_is_repaired_twice() -> None:
@@ -223,7 +218,7 @@ def test_a_profile_that_could_not_run_is_waited_for(result: QaResult, waiting: W
 def test_a_profile_that_proves_nothing_is_tried_twice() -> None:
     nothing = QaRan("smoke", QaResult.MISSING, "h1")
     assert step(BUILT, nothing, qa=("smoke",)).action is Action.RUN_QA
-    assert step(BUILT, nothing, nothing, qa=("smoke",)).action is Action.ASK_OWNER
+    assert step(BUILT, nothing, nothing, qa=("smoke",)).action is Action.DECIDE
 
 
 # ---------------------------------------------------------------- holds
@@ -231,14 +226,14 @@ def test_a_profile_that_proves_nothing_is_tried_twice() -> None:
 
 def test_an_evidence_hold_asks_the_owner_as_long_as_nothing_changed() -> None:
     held = (BUILT, Reviewed(Verdict.EVIDENCE_HOLD, "h1", ci=Ci.GREEN))
-    assert step(*held).action is Action.ASK_OWNER
-    assert step(*held, ci=Ci.FAILED).action is not Action.ASK_OWNER
+    assert step(*held).action is Action.DECIDE
+    assert step(*held, ci=Ci.FAILED).action is not Action.DECIDE
     assert step(*held, OwnerAnswered(Grant.GO_ON)).action is Action.REVIEW
 
 
 def test_a_scope_hold_asks_the_owner() -> None:
     held = (BUILT, Reviewed(Verdict.SCOPE_HOLD, "h1"))
-    assert step(*held).action is Action.ASK_OWNER
+    assert step(*held).action is Action.DECIDE
     assert step(*held, OwnerAnswered(Grant.GO_ON)).action is Action.REVIEW
 
 
@@ -300,7 +295,7 @@ def test_red_ci_on_the_approved_commit_is_reviewed_again() -> None:
     assert step(*APPROVED, ci=Ci.FAILED).action is Action.REVIEW
     last = (*REPAIRED_2, Reviewed(Verdict.APPROVED, "h3"))
     assert step(*last, ci=Ci.FAILED).action is Action.SENIOR_ATTEMPT
-    assert step(*last, Worked("h4")).action is Action.ASK_OWNER
+    assert step(*last, Worked("h4")).action is Action.DECIDE
 
 
 def test_an_accepted_commit_still_needs_green_ci() -> None:
@@ -324,7 +319,7 @@ def test_the_careful_lane_always_has_an_architect() -> None:
 
 
 def test_the_careful_lane_has_no_senior_attempt() -> None:
-    assert careful(*REPAIRED_1, Reviewed(Verdict.SENIOR, "h2")).action is Action.ASK_OWNER
+    assert careful(*REPAIRED_1, Reviewed(Verdict.SENIOR, "h2")).action is Action.DECIDE
 
 
 def test_changes_for_the_architect_are_a_repair_and_a_review_not_a_new_round() -> None:
@@ -333,14 +328,14 @@ def test_changes_for_the_architect_are_a_repair_and_a_review_not_a_new_round() -
     assert careful(*objects, Worked()).action is Action.ARCHITECT_REVIEW  # answered in words
     assert careful(*objects, Worked("h2")).action is Action.REVIEW
     spent = (*REPAIRED_2, Reviewed(Verdict.APPROVED, "h3"), ArchitectReviewed(False, "h3"))
-    assert careful(*spent).action is Action.ASK_OWNER
+    assert careful(*spent).action is Action.DECIDE
 
 
 def test_repairs_for_the_architect_count_towards_the_limit() -> None:
     # Found by the random tickets: this led to a third repair.
     twice = (ArchitectReviewed(False, "h1"), Worked(), ArchitectReviewed(False, "h1"), Worked("h2"))
     blocked = (*APPROVED, *twice, Reviewed(Verdict.CHANGES_REQUESTED, "h2"))
-    assert careful(*blocked).action is Action.ASK_OWNER
+    assert careful(*blocked).action is Action.DECIDE
 
 
 def test_the_fast_lane_ends_after_one_repair() -> None:
@@ -368,3 +363,33 @@ def test_every_action_says_who_and_where() -> None:
     assert set(ACTIONS) == set(Action)
     nobody = {a for a, (role, _) in ACTIONS.items() if role is None}
     assert nobody == {Action.NOTHING, Action.WAIT}
+
+
+def test_afk_decides_once_and_then_the_ticket_rests() -> None:
+    nothing = (Worked(), Worked())
+    assert step(*nothing, state=State.READY).action is Action.DECIDE
+    again = (*nothing, AfkDecided(Grant.GO_ON))
+    assert step(*again, state=State.READY).action is Action.BUILD
+    got = step(*again, *nothing, state=State.READY)
+    assert (got.action, got.state) == (Action.PARK, State.PARKED)
+
+
+@pytest.mark.parametrize("grant", [Grant.ACCEPT, Grant.ALLOW])
+def test_afk_cannot_give_the_answers_of_the_owner(grant: Grant) -> None:
+    with pytest.raises(ValueError, match="only the owner"):
+        AfkDecided(grant)
+
+
+def test_a_merge_that_cannot_be_undone_waits_for_the_owner() -> None:
+    def merge(*more: Event) -> Step:
+        record = add_up((*APPROVED, ArchitectReviewed(True, "h1"), *more))
+        drops = "it drops a table"
+        return next_step(Situation(State.CHECKING, record=record, ci=Ci.GREEN, cannot_undo=drops))
+
+    assert (merge().action, "drops a table" in merge().reason) == (Action.ASK_OWNER, True)
+    # Good enough is not the same answer as go on.
+    assert merge(OwnerAnswered(Grant.ACCEPT)).action is Action.ASK_OWNER
+    allowed = OwnerAnswered(Grant.ALLOW)
+    assert merge(allowed).action is Action.MERGE
+    # The answer was for one commit, even if the change itself is the same.
+    assert merge(allowed, BranchMoved("h2", same_change=True)).action is Action.ASK_OWNER

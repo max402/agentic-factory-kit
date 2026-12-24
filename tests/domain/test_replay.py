@@ -7,12 +7,12 @@ up: only the order of events is realistic.
 import pytest
 
 from afk.domain.history import (
+    AfkDecided,
     ArchitectReviewed,
     BranchMoved,
     Ci,
     Event,
     Grant,
-    OwnerAnswered,
     Reviewed,
     Senior,
     SeniorMoved,
@@ -42,8 +42,8 @@ def architect(commit: str, *, approved: bool) -> Scene:
     return Ci.GREEN, Action.ARCHITECT_REVIEW, (ArchitectReviewed(approved, commit),)
 
 
-def owner(grant: Grant, ci: Ci = Ci.GREEN) -> Scene:
-    return ci, Action.ASK_OWNER, (OwnerAnswered(grant),)
+def decided(grant: Grant, ci: Ci = Ci.GREEN) -> Scene:
+    return ci, Action.DECIDE, (AfkDecided(grant),)
 
 
 MERGE: Scene = (Ci.GREEN, Action.MERGE, ())
@@ -116,7 +116,7 @@ TICKETS: dict[str, tuple[Lane, list[Scene]]] = {
             repair("h3"),
             review(Verdict.APPROVED, "h3"),
             architect("h3", approved=False),
-            owner(Grant.FRESH_BUDGET),
+            decided(Grant.FRESH_BUDGET),
             review(Verdict.CHANGES_REQUESTED, "h3"),
             repair("h4"),
             review(Verdict.APPROVED, "h4"),
@@ -129,7 +129,7 @@ TICKETS: dict[str, tuple[Lane, list[Scene]]] = {
         [
             BUILD,
             review(Verdict.EVIDENCE_HOLD, "h1"),
-            owner(Grant.SEND_BACK),
+            decided(Grant.SEND_BACK),
             repair("h2"),
             review(Verdict.APPROVED, "h2"),
             architect("h2", approved=True),

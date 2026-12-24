@@ -174,8 +174,9 @@ def test_who_reviews_whom(world: World) -> None:
     small = Candidate("small", "s", 1)
     assert crew.fit(Role.REVIEWER, 1, [small]) == [A, C]
     assert crew.start(world.task(Role.REVIEWER, 1, B)).agent == C
-    with pytest.raises(Nobody, match="the owner decides"):
-        crew.start(world.task(Role.REVIEWER, 1, C))
+    assert crew.start(world.task(Role.REVIEWER, 1, C)).agent == C
+    with pytest.raises(Nobody, match="no agent has the role reviewer"):
+        world.crew({}).start(world.task(Role.REVIEWER, 1, C))
 
 
 def test_nobody_has_a_reason(world: World) -> None:
@@ -200,7 +201,7 @@ def test_problems_are_found_without_a_run(world: World) -> None:
         "wrong: grok does not offer small; it has big",
         "odd: claude knows no effort huge",
         "accepted_gaps: there is no fils",
-        "no agent has the role senior_dev: a ticket that gets stuck goes to you",
-        "nobody may review what a writes",
+        "no agent has the role senior_dev: a ticket that gets stuck gets no second try",
+        "nobody is independent of a",
     ):
         assert part in found

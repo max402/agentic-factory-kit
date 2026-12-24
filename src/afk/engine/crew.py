@@ -10,7 +10,7 @@ from pathlib import Path
 from afk.config.machine import Machine, Provider, machine_file, state_folder
 from afk.config.project import ConfigError, Project
 from afk.domain.lifecycle import Role
-from afk.domain.staffing import Candidate, Offer, able, ranked, reviewers
+from afk.domain.staffing import Candidate, Offer, able, independent, ranked, reviewers
 from afk.engine.meter import Meter, Reading
 from afk.machine.slots import slot
 from afk.providers.box import Gap
@@ -110,7 +110,7 @@ class Crew:
         if not self.project.roles.get(task.role):
             return f"no agent has the role {task.role}"
         if task.authors:
-            return "no reviewer is stronger than the author, so the owner decides"
+            return "no agent has the role reviewer"
         return f"no agent with the role {task.role} has level {task.level}"
 
     def _job(self, agent: Candidate, task: Task) -> Job:
@@ -201,11 +201,11 @@ class Crew:
         roles = self.project.roles
         waits = {
             Role.ANALYST: "nobody shapes tickets",
-            Role.ARCHITECT: "changes to the architecture wait for you",
+            Role.ARCHITECT: "changes that need one wait",
             Role.DEV: "nothing is built",
-            Role.SENIOR_DEV: "a ticket that gets stuck goes to you",
-            Role.REVIEWER: "every change waits for your review",
-            Role.QA: "proofs by QA wait for you",
+            Role.SENIOR_DEV: "a ticket that gets stuck gets no second try",
+            Role.REVIEWER: "every change waits for a review",
+            Role.QA: "proofs by QA wait",
         }
         found = [
             f"no agent has the role {r}: {what}" for r, what in waits.items() if not roles.get(r)
@@ -213,9 +213,9 @@ class Crew:
         pool = roles.get(Role.REVIEWER, ())
         for author in dict.fromkeys(a for r in sorted(WRITES) for a in roles.get(r, ())):
             fitting = reviewers(pool, [author])
-            if pool and not fitting:
-                found.append(f"nobody may review what {author.name} writes, so you would decide")
+            names = ", ".join(c.name for c in fitting)
+            if pool and not independent(fitting[0], [author]):
+                found.append(f"nobody is independent of {author.name}, so {names} would review it")
             elif pool and fitting[0].level == author.level:
-                names = ", ".join(c.name for c in fitting)
                 found.append(f"no stronger agent reviews {author.name}, only {names} of its level")
         return found
