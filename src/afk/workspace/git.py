@@ -1,0 +1,218 @@
+"""An own checkout for each ticket, and the only code that commits, pushes and merges.
+
+Hooks are off, because a checkout shares them with the owner's. Nothing is ever forced: the base
+branch is merged into the ticket's branch, and a merge that has already happened is noticed.
+"""
+
+import os
+import shutil
+import subprocess
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+NAME, MAIL = "afk", "afk@localhost"
+MOST_LINES = 4000  # of a diff that an agent gets to read at once
+
+
+class GitError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Change:
+    files: dict[str, str]  # the added and removed lines of each
+    lines: int
+    text: str  # as a diff
+
+
+@dataclass(frozen=True)
+class Workspace:
+    main: Path  # the owner's checkout; only its git data is used
+    folder: Path  # one checkout for each ticket below it
+    base: str = "main"
+
+    def path(self, ticket: int) -> Path:
+        return self.folder / str(ticket)
+
+    @staticmethod
+    def branch(ticket: int) -> str:
+        return f"afk/{ticket}"
+
+    @property
+    def remote_base(self) -> str:
+        return f"refs/remotes/origin/{self.base}"
+
+    # ------------------------------------------------------------------------- a checkout
+
+    def prepare(self, ticket: int) -> Path:
+        """The ticket's checkout, new from the base branch or as it was left."""
+        path = self.path(ticket)
+        self.fetch()
+        if (path / ".git").exists():
+            return path
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._git(self.main, "worktree", "prune")
+        branch = self.branch(ticket)
+        known = self._ask(self.main, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
+        start = [branch] if known else ["-b", branch, self.remote_base]
+        self._git(self.main, "worktree", "add", "--no-track", str(path), *start)
+        return path
+
+    def fetch(self) -> None:
+        self._git(self.main, "fetch", "-q", "origin", self.base)
+
+    def remove(self, ticket: int) -> bool:
+        """False: it holds work that is nowhere else, so it stays."""
+        path = self.path(ticket)
+        if not path.exists():
+            return True
+        if self.dirty(ticket) or not self.merged(ticket):
+            return False
+        self._git(self.main, "worktree", "remove", "--force", str(path))  # ignored files go too
+        self._git(self.main, "branch", "-D", self.branch(ticket))
+        return True
+
+    def free_space(self) -> int:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        return shutil.disk_usage(self.folder).free
+
+    # ---------------------------------------------------------------------- what is there
+
+    def head(self, ticket: int) -> str:
+        return self._git(self.path(ticket), "rev-parse", "HEAD")
+
+    def started(self, ticket: int) -> bool:
+        """There is a commit that the base branch does not have."""
+        ahead = self._git(self.path(ticket), "rev-list", "--count", f"{self.remote_base}..HEAD")
+        return ahead != "0"
+
+    def dirty(self, ticket: int) -> bool:
+        return bool(self._git(self.path(ticket), "status", "--porcelain"))
+
+    def merged(self, ticket: int) -> bool:
+        return self._is_part(ticket, "HEAD", self.remote_base)
+
+    def up_to_date(self, ticket: int) -> bool:
+        return self._is_part(ticket, self.remote_base, "HEAD")
+
+    def _is_part(self, ticket: int, old: str, new: str) -> bool:
+        command = ("merge-base", "--is-ancestor", old, new)
+        return self._run(self.path(ticket), command).returncode == 0
+
+    def change(self, ticket: int, since: str = "") -> Change:
+        """What the ticket changed, or what came after the commit `since`."""
+        path = self.path(ticket)
+        span = f"{since}..HEAD" if since else f"{self.remote_base}...HEAD"
+        text = self._git(path, "diff", "--no-ext-diff", "--no-renames", span)
+        files: dict[str, str] = {}
+        for name in self._git(path, "diff", "--no-renames", "--name-only", "-z", span).split("\0"):
+            if name:
+                part = self._git(path, "diff", "--no-ext-diff", "-U0", span, "--", name)
+                rows = part.splitlines()
+                files[name] = "\n".join(
+                    r[1:] for r in rows if r[:1] in "+-" and r[:3] not in {"+++", "---"}
+                )
+        count = sum(len(rows.splitlines()) for rows in files.values())
+        shown = text.splitlines()
+        if len(shown) > MOST_LINES:
+            more = len(shown) - MOST_LINES
+            shown = [*shown[:MOST_LINES], f"[{more} more lines; read the files]"]
+        return Change(files, count, "\n".join(shown))
+
+    # ----------------------------------------------------------------------------- writing
+
+    def commit(self, ticket: int, message: str) -> str:
+        """Commits all that the agent left. Empty: there was nothing new."""
+        path = self.path(ticket)
+        before = self.head(ticket)
+        self._git(path, "add", "-A")
+        marks = self._run(path, ("diff", "--cached", "--check"))
+        if "leftover conflict marker" in marks.stdout:
+            raise GitError("conflict markers are left in the files")
+        merging = self._ask(path, "rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if self._ask(path, "diff", "--cached", "--name-only") or merging:
+            self._git(path, "commit", "-q", "--no-verify", "-m", message)
+        now = self.head(ticket)
+        return now if now != before else ""
+
+    def bring_up_to_date(self, ticket: int, *, keep_conflict: bool = False) -> str:
+        """Merges the base branch into the ticket's. Empty: they conflict.
+
+        `keep_conflict` leaves the marks in the files, for an agent to settle them.
+        """
+        path = self.path(ticket)
+        if self._ask(path, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+            return ""  # left from before a crash
+        words = f"Merge {self.base} into {self.branch(ticket)}"
+        done = self._run(path, ("merge", "-q", "--no-edit", "-m", words, self.remote_base))
+        if done.returncode == 0:
+            return self.head(ticket)
+        if not self._ask(path, "rev-parse", "-q", "--verify", "MERGE_HEAD"):
+            raise GitError(done.stderr.strip()[:500])
+        if not keep_conflict:
+            self._git(path, "merge", "--abort")
+        return ""
+
+    def push(self, ticket: int) -> None:
+        branch = self.branch(ticket)
+        self._git(self.path(ticket), "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+
+    def merge(self, ticket: int, message: str) -> str:
+        """Merges the finished branch into the base branch. Empty: the base has moved.
+
+        The new commit has the tree that was checked. If the push gets through and afk dies, the
+        next try finds the branch merged.
+        """
+        path = self.path(ticket)
+        self.fetch()
+        if self.merged(ticket):
+            return self._git(path, "rev-parse", self.remote_base)
+        if not self.up_to_date(ticket):
+            return ""
+        parents = ("-p", self.remote_base, "-p", "HEAD")
+        made = self._git(path, "commit-tree", "HEAD^{tree}", *parents, "-m", message)
+        pushed = self._run(path, ("push", "-q", "origin", f"{made}:refs/heads/{self.base}"))
+        self.fetch()
+        if pushed.returncode and not self.merged(ticket):
+            if not self.up_to_date(ticket):
+                return ""
+            raise GitError(pushed.stderr.strip()[:500])
+        return made
+
+    # --------------------------------------------------------------------------------- git
+
+    def _git(self, folder: Path, *command: str) -> str:
+        done = self._run(folder, command)
+        if done.returncode:
+            raise GitError(f"git {command[0]}: {done.stderr.strip()[:500]}")
+        return done.stdout.strip("\n")
+
+    def _ask(self, folder: Path, *command: str) -> str:
+        """The answer, or nothing if git says no."""
+        done = self._run(folder, command)
+        return "" if done.returncode else done.stdout.strip()
+
+    @staticmethod
+    def _run(folder: Path, command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        safe = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+        safe += ("-c", "commit.gpgSign=false", "-c", "core.quotePath=false")
+        return subprocess.run(
+            ["git", *safe, *command],  # noqa: S607
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env=_env(os.environ),
+            cwd=folder,
+        )
+
+
+def _env(parent: Mapping[str, str]) -> dict[str, str]:
+    kept = {k: v for k, v in parent.items() if not k.startswith("GIT_")}
+    who = {f"GIT_{r}_{k}": v for r in ("AUTHOR", "COMMITTER") for k, v in _WHO}
+    return kept | who | {"GIT_TERMINAL_PROMPT": "0"}
+
+
+_WHO = (("NAME", NAME), ("EMAIL", MAIL))

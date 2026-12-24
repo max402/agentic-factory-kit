@@ -182,7 +182,9 @@ def _before_the_build(s: Situation) -> Step | None:
 
 
 def _sent_back(s: Situation) -> Step | None:
-    return Step(Action.REPAIR, "the owner sent it back") if s.record.sent_back else None
+    if s.record.conflict:
+        return Step(Action.REPAIR, "the base branch conflicts with the change")
+    return Step(Action.REPAIR, "it was sent back") if s.record.sent_back else None
 
 
 def _known_repair(s: Situation) -> Step | None:

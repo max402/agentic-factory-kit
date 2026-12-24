@@ -28,7 +28,7 @@ def checkout(folder: Path, text: str = GOOD) -> Path:
 
 def test_every_setting_is_read(tmp_path: Path) -> None:
     assert load(checkout(tmp_path)) == Project(
-        "SHOP", "someone/shop", frozenset({Lane.FAST}), False, {"worker:small": 1}
+        "SHOP", "someone/shop", frozenset({Lane.FAST}), False, levels={"worker:small": 1}
     )
 
 
@@ -81,7 +81,9 @@ def test_a_worktree_uses_the_main_checkout(tmp_path: Path) -> None:
 
 def test_the_board_lives_outside_the_checkout() -> None:
     assert Places.of("SHOP", {"HOME": "/h"}) == Places(
-        Path("/h/.local/share/afk/shop/board.db"), Path("/h/.local/state/afk/backups/shop")
+        Path("/h/.local/share/afk/shop/board.db"),
+        Path("/h/.local/state/afk/backups/shop"),
+        Path("/h/.afk/work/shop"),
     )
     assert Places.of("SHOP", {"HOME": "/h", "XDG_DATA_HOME": "/d"}).board == Path(
         "/d/afk/shop/board.db"

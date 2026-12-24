@@ -10,12 +10,15 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from afk.board.form import FIXED, LINKS, from_data, to_data
+from afk.board.history import event_from_data, event_to_data
+from afk.domain.history import Event
 from afk.domain.lifecycle import State, move
 from afk.domain.priority import waits_for
 from afk.domain.proofs import required_profiles
@@ -68,12 +71,36 @@ MIGRATIONS = [
         seen TEXT NOT NULL     -- hash of the issue as it was then
     ) STRICT;
     """,
+    """
+    CREATE TABLE step (        -- the work on a ticket that has not ended, one for each ticket
+        ticket INTEGER PRIMARY KEY REFERENCES ticket,
+        action TEXT NOT NULL,
+        logs TEXT NOT NULL,    -- the folder of the run; empty: nothing runs, it waits
+        tries INTEGER NOT NULL,
+        not_before REAL NOT NULL,
+        why TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE decision (
+        number INTEGER PRIMARY KEY,
+        ticket INTEGER REFERENCES ticket,
+        at TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('accepted', 'changed', 'waiting', 'approved')),
+        question TEXT NOT NULL,
+        options TEXT NOT NULL, -- JSON
+        chosen TEXT NOT NULL,
+        why TEXT NOT NULL,
+        undo TEXT NOT NULL,    -- how to take it back
+        "commit" TEXT NOT NULL, -- an approval counts only for this one
+        words TEXT NOT NULL    -- what the owner said
+    ) STRICT;
+    """,
 ]
 COLUMNS = (
     "number", "kind", "title", "state", "waiting", "lane", "size", "level", "infrastructure",
     "priority", "order",
 )  # fmt: skip
 KEPT_BACKUPS = 30
+HISTORY = "history"  # the events that `domain.history` adds up
 
 
 class BoardError(ValueError):
@@ -96,6 +123,33 @@ class Entry:
     what: str
     why: str
     detail: dict[str, object]
+
+
+@dataclass(frozen=True)
+class OpenStep:
+    ticket: int
+    action: str
+    logs: str = ""  # empty: nothing runs, it waits
+    tries: int = 0  # in a row that came to nothing
+    not_before: float = 0
+    why: str = ""
+
+
+@dataclass(frozen=True)
+class Decision:
+    """afk decides and goes on. `waiting`: it cannot be undone, so the owner has to answer."""
+
+    question: str
+    chosen: str
+    why: str
+    ticket: int | None = None
+    options: tuple[str, ...] = ()
+    undo: str = ""
+    state: str = "accepted"  # accepted, changed, waiting, approved
+    commit: str = ""
+    words: str = ""  # the owner's
+    number: int = 0
+    at: str = ""
 
 
 @dataclass(frozen=True)
@@ -231,6 +285,21 @@ class Board:
             for ticket, at, who, what, why, detail in rows
         ]
 
+    def history(self, number: int) -> list[Event]:
+        found = (e.detail for e in self.events(number) if e.what == HISTORY)
+        return [event_from_data(d["event"]) for d in found if isinstance(d["event"], dict)]
+
+    def steps(self) -> dict[int, OpenStep]:
+        rows = self._db.execute("SELECT ticket, action, logs, tries, not_before, why FROM step")
+        return {row[0]: OpenStep(*row) for row in rows}
+
+    def decisions(self) -> list[Decision]:
+        names = [f.name for f in fields(Decision)]
+        columns = ", ".join(f'"{n}"' for n in names)
+        rows = self._db.execute(f"SELECT {columns} FROM decision ORDER BY number")  # noqa: S608
+        found: list[dict[str, Any]] = [dict(zip(names, row, strict=True)) for row in rows]
+        return [Decision(**{**d, "options": tuple(json.loads(d["options"]))}) for d in found]
+
     def changed_by_others(self, who: str) -> set[int]:
         """Tickets that somebody other than `who` has touched."""
         rows = self._db.execute("SELECT DISTINCT ticket FROM event WHERE who <> ?", (who,))
@@ -349,6 +418,35 @@ class Board:
                 " SET issue = excluded.issue, sent = excluded.sent, seen = excluded.seen",
                 (mirror.ticket, mirror.issue, mirror.sent, mirror.seen),
             )
+
+    def happened(self, number: int, who: str, event: Event, why: str = "", **more: object) -> None:
+        """Something that the next step depends on."""
+        self.note(number, who, HISTORY, why, {"event": event_to_data(event), **more})
+
+    def put_step(self, step: OpenStep) -> None:
+        with self.write():
+            values = (step.ticket, step.action, step.logs, step.tries, step.not_before, step.why)
+            self._db.execute("INSERT OR REPLACE INTO step VALUES (?, ?, ?, ?, ?, ?)", values)
+
+    def end_step(self, number: int) -> None:
+        with self.write():
+            self._db.execute("DELETE FROM step WHERE ticket = ?", (number,))
+
+    def put_decision(self, decision: Decision) -> int:
+        """A new one gets the next number. One that has a number replaces that one."""
+        with self.write():
+            last = self._db.execute("SELECT COALESCE(MAX(number), 0) FROM decision").fetchone()[0]
+            at = decision.at or self._now().isoformat(timespec="seconds")
+            new = replace(decision, number=decision.number or last + 1, at=at)
+            row = {f.name: getattr(new, f.name) for f in fields(new)}
+            row["options"] = json.dumps(row["options"], ensure_ascii=False)
+            columns = ", ".join(f'"{n}"' for n in row)
+            marks = ", ".join("?" * len(row))
+            self._db.execute(
+                f"INSERT OR REPLACE INTO decision ({columns}) VALUES ({marks})",  # noqa: S608
+                tuple(row.values()),
+            )
+            return new.number
 
     def note(self, number: int, who: str, what: str, why: str = "", detail: object = None) -> None:
         with self.write():

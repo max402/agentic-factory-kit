@@ -12,15 +12,25 @@ Block = tuple[str, Mapping[str, object]]
 
 def project_text(project: Project) -> str:
     blocks: list[Block] = [
-        ("[project]", {"key": project.key} | ({"repo": project.repo} if project.repo else {})),
+        ("[project]", _changed(project, "key", "repo", "base")),
         (
             "[policy]",
             {
                 "auto_merge": sorted(project.auto_merge),
                 "architect_on_standard": project.architect_on_standard,
+                **_changed(project, "public_ok", "deploys"),
             },
         ),
     ]
+    checks: dict[str, object] = {"commands": project.checks} if project.checks else {}
+    if project.check_minutes != Project("").check_minutes:
+        checks["minutes"] = project.check_minutes
+    for head, body in (
+        ("[paths]", _changed(project, "sensitive", "cannot_undo")),
+        ("[checks]", checks),
+    ):
+        if body:
+            blocks.append((head, body))
     if project.levels:
         blocks.append(("[import.levels]", project.levels))
     if project.roles:
@@ -29,6 +39,11 @@ def project_text(project: Project) -> str:
         entry = {"provider": c.provider, "model": c.model, "effort": c.effort, "level": c.level}
         blocks.append((f"[agents.{_key(name)}]", {k: v for k, v in entry.items() if v != ""}))
     return _text(blocks)
+
+
+def _changed(project: Project, *names: str) -> dict[str, object]:
+    usual = Project("")
+    return {n: v for n in names if (v := getattr(project, n)) != getattr(usual, n)}
 
 
 def provider_text(provider: Provider) -> str:

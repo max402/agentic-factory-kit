@@ -17,8 +17,10 @@ from afk.domain.tickets import Lane
 
 FILE = Path(".afk") / "config.toml"
 KNOWN: dict[str, set[str] | None] = {
-    "project": {"key", "repo"},
-    "policy": {"auto_merge", "architect_on_standard"},
+    "project": {"key", "repo", "base"},
+    "policy": {"auto_merge", "architect_on_standard", "public_ok", "deploys"},
+    "paths": {"sensitive", "cannot_undo"},
+    "checks": {"commands", "minutes"},
     "import": {"levels"},
     "roles": {"analyst", "architect", "dev", "senior_dev", "reviewer", "qa"},
     "agents": None,  # the owner names them
@@ -40,6 +42,13 @@ class Project:
     auto_merge: frozenset[Lane] = AUTO_MERGE
     architect_on_standard: bool = True
     # GitHub label -> the level an agent needs. Only the import uses it.
+    base: str = "main"  # the branch that changes are merged into
+    public_ok: bool = False  # the owner allows work although the repository is public
+    deploys: bool = False  # a merge into the base branch deploys by itself
+    sensitive: tuple[str, ...] = ()  # path patterns that make a ticket a careful one
+    cannot_undo: tuple[str, ...] = ()  # and those whose merge waits for the owner
+    checks: tuple[str, ...] = ()  # shell commands that must pass on every commit
+    check_minutes: float = 30
     levels: Mapping[str, int] = field(default_factory=dict)
     agents: Mapping[str, Candidate] = field(default_factory=dict)
     # Who may work in a role, in the owner's order of preference.
@@ -52,6 +61,7 @@ class Places:
 
     board: Path
     backups: Path
+    work: Path  # the agents' checkouts; everything else here is closed to them
 
     @staticmethod
     def of(key: str, env: Mapping[str, str] = os.environ) -> "Places":
@@ -59,7 +69,8 @@ class Places:
         data = Path(env.get("XDG_DATA_HOME") or home / ".local" / "share")
         state = Path(env.get("XDG_STATE_HOME") or home / ".local" / "state")
         name = key.lower()
-        return Places(data / "afk" / name / "board.db", state / "afk" / "backups" / name)
+        board = data / "afk" / name / "board.db"
+        return Places(board, state / "afk" / "backups" / name, home / ".afk" / "work" / name)
 
 
 def main_checkout(start: Path) -> Path:
@@ -107,16 +118,41 @@ def parse(doc: Mapping[str, object]) -> Project:
     architect = policy.get("architect_on_standard", True)
     if not isinstance(architect, bool):
         raise ConfigError("policy.architect_on_standard must be true or false")
+    base, minutes = project.get("base", "main"), tables["checks"].get("minutes", 30)
+    if not isinstance(base, str) or not _NAME.fullmatch(base):
+        raise ConfigError("project.base must be the name of a branch")
+    if not isinstance(minutes, int | float) or isinstance(minutes, bool) or minutes <= 0:
+        raise ConfigError("checks.minutes must be a number above 0")
     agents = {name: _agent(name, table) for name, table in tables["agents"].items()}
     return Project(
         key,
         repo,
         _auto_merge(policy),
         architect,
+        base,
+        _flag(policy, "public_ok"),
+        _flag(policy, "deploys"),
+        _texts(tables["paths"], "paths", "sensitive"),
+        _texts(tables["paths"], "paths", "cannot_undo"),
+        _texts(tables["checks"], "checks", "commands"),
+        minutes,
         _levels(_table(tables["import"], "levels")),
         agents,
         {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
     )
+
+
+def _flag(policy: Mapping[str, object], name: str) -> bool:
+    if not isinstance(value := policy.get(name, False), bool):
+        raise ConfigError(f"policy.{name} must be true or false")
+    return value
+
+
+def _texts(table: Mapping[str, object], where: str, name: str) -> tuple[str, ...]:
+    found = table.get(name, [])
+    if not isinstance(found, list) or not all(isinstance(t, str) and t for t in found):
+        raise ConfigError(f"{where}.{name} must be a list of texts")
+    return tuple(found)
 
 
 def _pool(role: str, names: object, agents: Mapping[str, Candidate]) -> tuple[Candidate, ...]:

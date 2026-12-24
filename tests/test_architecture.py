@@ -17,7 +17,8 @@ MAY_IMPORT: dict[str, set[str]] = {
     "forge": {"board", "domain"},
     "machine": set(),
     "providers": {"config", "domain"},
-    "engine": {"config", "domain", "machine", "providers"},
+    "workspace": set(),
+    "engine": {"board", "config", "domain", "machine", "providers", "workspace"},
     "cli": {"board", "config", "domain", "engine", "forge", "machine", "providers"},
 }
 # What the domain may take from the standard library: nothing that reads a file, a clock, the
