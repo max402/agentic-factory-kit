@@ -20,8 +20,8 @@ happen. Run every command in that folder. If `afk` is not found, it is {program}
    it, not you.
 6. Suggest the first milestones: two to four, each something that users can do afterwards, the
    smallest useful one first. Show milestones, not tickets. After a yes to them save each one:
-   `afk ticket new "title" --file -` with `{"story": "what users can do afterwards, with what the
-   owner said about it"}` as input. Only for the first one also
+   `afk ticket new "title" --story -` with the text on standard input: what users can do
+   afterwards, with what the owner said about it. Only for the first one also
    `afk ticket edit N --state shaping`: afk splits it into tickets and builds them. The others stay
    ideas until the owner wants them; `afk link N blocked-by M` keeps their order.
 7. Say what happens next, and whether the loop runs (`afk status`). Never start it yourself; the

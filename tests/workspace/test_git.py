@@ -64,6 +64,14 @@ def test_a_moved_base_is_merged_into_the_branch(ws: Workspace) -> None:
     assert ws.bring_up_to_date(2) == ws.head(2)
     assert set(ws.change(2).files) == {"c.txt"}
     assert ws.merge(2, "two")
+    # What came with the base branch is no part of a repair.
+    before = build(ws, 3, "d.txt", "3\n")
+    build(ws, 4, "e.txt", "4\n")
+    ws.merge(4, "four")
+    ws.bring_up_to_date(3)
+    build(ws, 3, "d.txt", "three\n")
+    assert set(ws.change(3, since=before).files) == {"d.txt", "e.txt"}
+    assert set(ws.change(3, since=before, only=ws.change(3).files).files) == {"d.txt"}
 
 
 def test_a_conflict_is_left_for_an_agent(ws: Workspace) -> None:

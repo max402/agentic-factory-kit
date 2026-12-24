@@ -8,6 +8,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
@@ -20,6 +21,7 @@ from afk.domain.lifecycle import FINISHED, State
 from afk.domain.undo import Act, Place, why_not
 from afk.engine import owner
 from afk.engine.checks import has_room, run_checks
+from afk.engine.cost import cost_of, cost_words
 from afk.engine.crew import Crew
 from afk.engine.loop import Loop
 from afk.engine.report import MARK, collect, decision_line, news_of_decisions, words
@@ -224,6 +226,14 @@ def _report(desk: Desk) -> None:
     desk.say(asdict(found), words(found, desk.name) + end)
 
 
+def _cost(desk: Desk) -> None:
+    since = ""
+    if desk.args.days is not None:
+        since = (datetime.now(UTC) - timedelta(days=desk.args.days)).isoformat(timespec="seconds")
+    cost = cost_of(desk.board, since)
+    desk.say(asdict(cost), cost_words(cost, desk.name))
+
+
 def _decisions(desk: Desk) -> None:
     text = " ".join(desk.args.text).lower()
     found = [
@@ -305,6 +315,8 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     report = command(into, "report", _report, "the news since the last session")
     report.add_argument("--since", choices=["last", "start"], default="last")
     report.add_argument("--told", type=int, metavar="N", help="the owner knows all up to here")
+    cost = command(into, "cost", _cost, "the tokens used, by kind of work, agent and ticket")
+    cost.add_argument("--days", type=float, help="only the last days (default: everything)")
     decisions = command(into, "decisions", _decisions, "all decisions, or those with a text")
     decisions.add_argument("text", nargs="*")
     decisions.add_argument("--new", action="store_true", help="only those since the last session")

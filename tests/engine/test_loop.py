@@ -97,7 +97,7 @@ class Outside:
     def branch(n: int) -> str:
         return f"afk/{n}"
 
-    def change(self, n: int, since: str = "") -> Change:  # noqa: ARG002
+    def change(self, n: int, since: str = "", only: object = ()) -> Change:  # noqa: ARG002
         name = "db/migrations/1.sql" if n in self.risky else f"src/{n}.py"
         return Change({name: "DROP TABLE a;" if n in self.risky else "x = 1"}, 1, "diff")
 
@@ -554,3 +554,28 @@ def test_an_agent_whose_step_is_no_longer_wanted_is_ended(board: Board, tmp_path
     loop_for(board, Outside(luck_of(1)), tmp_path).recover()
     assert agent.wait(5) != 0
     assert board.steps()[n].logs == ""
+
+
+def test_a_second_review_gets_only_the_repair(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1), "me")
+    outside = Outside(luck_of(1))
+    prompts: list[str] = []
+    plain = outside.answer
+
+    def answer(task: Task) -> dict[str, object]:
+        said = plain(task)
+        if task.role is Role.REVIEWER:
+            prompts.append(task.prompt)
+            state = "open" if len(prompts) == 1 else "resolved"
+            said["findings"] = [
+                {"cause": "C1", "state": state, "blocking": True, "where": "a:1", "text": "wrong"}
+            ]
+            said["criteria"] = [{"id": "AC1", "status": "pass", "evidence": "test_one"}]
+        return said
+
+    outside.answer = answer  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert board.ticket(n).state is State.DONE
+    assert ["## The repair" in p for p in prompts] == [False, True]
+    assert "C1: wrong (a:1)" in prompts[1]
+    assert "AC1: pass, test_one" in prompts[1]

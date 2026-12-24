@@ -18,8 +18,8 @@ happen. Run every command in that folder. If `afk` is not found, it is {program}
    - a yes to one waiting step: `afk approve N --words "the owner's own words"`. Only after a clear
      yes to exactly this step. A general "ok" approves nothing.
    - a new wish: ask only what you cannot decide well yourself, then
-     `afk ticket new "title" --file -` with `{"story": "the wish in the owner's words"}` as input
-     and `afk ticket edit N --state shaping`. afk works out the rest and builds it.
+     `afk ticket new "title" --story "the wish in the owner's words"` (`--story -` reads a longer
+     text from standard input) and `afk ticket edit N --state shaping`. afk works out the rest and builds it.
    - another goal for the whole product: show the changed brief, and save it after a yes with
      `afk brief --file -`. It replaces the old one, so give all of it.
    - another order: `afk ticket edit N --priority P1`

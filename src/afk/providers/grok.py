@@ -72,7 +72,8 @@ class Grok:
         text = next((t for t in reversed(texts) if t), str(end.get("result") or ""))
         used = end.get("usage") or {}
         read = sum(used.get(k) or 0 for k in ("inputTokens", "cacheReadTokens", "cacheWriteTokens"))
-        return Reply(Outcome.OK, text, "", None, read, used.get("outputTokens") or 0)
+        written = used.get("outputTokens") or 0
+        return Reply(Outcome.OK, text, "", None, read, written, used.get("cacheReadTokens"))
 
     def pays(self, event: Event) -> bool:  # noqa: ARG002
         return False  # it does not say so

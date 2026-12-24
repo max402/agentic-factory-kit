@@ -131,6 +131,8 @@ def _fields(args: argparse.Namespace) -> dict[str, object]:
     for name in ("title", "kind", "lane", "size", "level", "priority", "order", "waiting"):
         if (value := getattr(args, name)) is not None:
             data[name] = value
+    if args.story is not None:
+        data["story"] = sys.stdin.read().strip() if args.story == "-" else args.story
     return from_data(data)
 
 
@@ -399,6 +401,7 @@ def _signed(parser: argparse.ArgumentParser) -> None:
 
 
 def _field_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--story", metavar="TEXT", help="who wants what, and why; - for stdin")
     parser.add_argument("--kind", choices=list(Kind))
     parser.add_argument("--priority", choices=[p.name for p in Priority])
     parser.add_argument("--order", type=int, help="within one priority, smaller goes first")

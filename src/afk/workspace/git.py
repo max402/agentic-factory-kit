@@ -7,7 +7,7 @@ branch is merged into the ticket's branch, and a merge that has already happened
 import os
 import re
 import subprocess
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -147,13 +147,19 @@ class Workspace:
         command = ("merge-base", "--is-ancestor", older, commit)
         return self._run(self.main, command).returncode == 0
 
-    def change(self, ticket: int, since: str = "") -> Change:
-        """What the ticket changed, or what came after the commit `since`."""
+    def change(self, ticket: int, since: str = "", only: Iterable[str] = ()) -> Change:
+        """What the ticket changed, or what came after the commit `since`.
+
+        `only`: these files, because the base branch may have been merged in with others.
+        """
         path = self.path(ticket)
         span = f"{since}..HEAD" if since else f"{self.remote_base}...HEAD"
-        text = self._git(path, "diff", "--no-ext-diff", "--no-renames", span)
+        paths = ("--", *(f":(top,literal){name}" for name in only)) if only else ()
+        text = self._git(path, "diff", "--no-ext-diff", "--no-renames", span, *paths)
         files: dict[str, str] = {}
-        for name in self._git(path, "diff", "--no-renames", "--name-only", "-z", span).split("\0"):
+        for name in self._git(
+            path, "diff", "--no-renames", "--name-only", "-z", span, *paths
+        ).split("\0"):
             if name:
                 part = self._git(path, "diff", "--no-ext-diff", "-U0", span, "--", name)
                 rows = part.splitlines()

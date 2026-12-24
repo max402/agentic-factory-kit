@@ -58,6 +58,7 @@ from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
 from afk.engine import answers, prompts
 from afk.engine.base import MERGED, BaseBranch
 from afk.engine.checks import Checked
+from afk.engine.cost import RAN, WASTED
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.report import SPLIT, UNPROVEN
 from afk.machine.processes import end_left_over, goes_on
@@ -66,7 +67,6 @@ from afk.workspace.git import Workspace
 
 WHO = "afk"
 CHECKED = "checked"  # board events that are no part of the history
-RAN = "ran"
 REFRESHED = "refreshed"  # got the repaired base branch, once for each commit
 WITHDRAWN = "withdrawn"  # its pull request is closed
 UNPROVABLE = "unprovable"  # a ticket that needs more than proofs to be ready
@@ -164,6 +164,8 @@ class Loop:
     pool: ThreadPoolExecutor | None = None  # None: one after the other, for tests
     running: dict[int, Future[Apply]] = field(default_factory=dict)
     _turn: Signal | None = None
+    # What the runs have used that ended and are not on the board yet, by the folder of their logs.
+    _spent: dict[str, tuple[Role, Done]] = field(default_factory=dict)
     _no_place: set[int] = field(default_factory=set)
     _stale: set[int] = field(default_factory=set)  # asked about before the base branch moved
     _merged_at: dict[str, float] = field(default_factory=dict)
@@ -529,6 +531,9 @@ class Loop:
 
     def _came_to_nothing(self, number: int, action: Action, error: BaseException) -> None:
         step = self.board.steps().get(number) or OpenStep(number, action)
+        if spent := self._spent.pop(step.logs, None):
+            role, done = spent
+            self.board.note(number, done.agent.name, WASTED, str(error)[:200], _used(role, done))
         tries, now = step.tries, self.clock()
         if isinstance(error, Nobody):
             wait = NOBODY
@@ -661,6 +666,8 @@ class Loop:
         finally:
             mine.set()
         reply = done.reply
+        if task.logs:
+            self._spent[str(task.logs)] = task.role, done
         if reply.outcome is Outcome.UNAVAILABLE:
             raise Away(reply.error)
         if reply.outcome is Outcome.LIMIT:
@@ -674,13 +681,8 @@ class Loop:
         return before, self._turn
 
     def _note_run(self, number: int, role: Role, done: Done, undo: Undo | None = None) -> None:
-        reply = done.reply
-        detail = {
-            "role": role.value,
-            "agent": vars(done.agent),
-            "tokens": [reply.input_tokens, reply.output_tokens],
-            "logs": str(done.logs),
-        }
+        self._spent.pop(str(done.logs), None)
+        detail = _used(role, done)
         said = {"undo": undo.value} if undo else {}
         self.board.note(number, done.agent.name, RAN, "", detail | said)
 
@@ -1031,19 +1033,21 @@ class Loop:
         for profile, ran in record.qa.items():
             said = next(e.why for e in reversed(events) if _is_qa(e, profile))
             output += f"\n\nQA profile {profile}: {ran.result}\n{said}"
-        last = _last_reviewed(events)
+        last, before = _last_reviewed(events), _answers_before(events)
         turn = self._next_turn()
 
         def work() -> Apply:
             try:
                 path = self.work.prepare(n)
                 change = self.work.change(n)
-                diff = change.text
-                if last and last != record.commit:
-                    repaired = self.work.change(n, since=last).text
-                    diff += f"\n\n# Only what changed since the last review:\n{repaired}"
                 text = prompts.ticket_text(ticket, self.name(n))
-                prompt = prompts.review(text, diff, output, listed)
+                if last and last != record.commit and before:
+                    repaired = self.work.change(n, since=last, only=change.files).text
+                    prompt = prompts.review_again(
+                        text, repaired, change.files, output, listed, before
+                    )
+                else:
+                    prompt = prompts.review(text, change.text, output, listed)
             except BaseException:
                 turn[1].set()
                 raise
@@ -1101,7 +1105,10 @@ class Loop:
         missed = [f"{a.criterion}: {a.evidence}" for a in review.answers if a.status is Status.FAIL]
         settle = [listed[f.cause.id] for f in open_ones if f.cause.blocking] + missed
         event = Reviewed(verdict, s.record.commit, ci=s.ci, causes=causes)
-        self.board.happened(n, done.agent.name, event, why, findings=listed, settle=settle)
+        said = [f"{a.criterion}: {a.status}, {a.evidence}" for a in review.answers]
+        self.board.happened(
+            n, done.agent.name, event, why, findings=listed, settle=settle, answers=said
+        )
 
     def _architect(self, ticket: Ticket, s: Situation, logs: Path) -> Work:
         n, turn = ticket.number, self._next_turn()
@@ -1393,6 +1400,19 @@ def _last(events: Sequence[Entry], what: str) -> dict[str, object] | None:
     return next((e.detail for e in reversed(events) if e.what == what), None)
 
 
+def _used(role: Role, done: Done) -> dict[str, object]:
+    reply = done.reply
+    return {
+        "role": role.value,
+        "agent": vars(done.agent),
+        "tokens": [reply.input_tokens, reply.output_tokens],
+        "cached": reply.cached_tokens,
+        "seconds": round(done.seconds),
+        "prompt": done.prompt,
+        "logs": str(done.logs),
+    }
+
+
 def _findings(events: Sequence[Entry]) -> dict[str, str]:
     """The newest words about each cause."""
     out: dict[str, str] = {}
@@ -1422,6 +1442,13 @@ def _is_qa(entry: Entry, profile: str) -> bool:
     event = entry.detail.get("event")
     return (
         isinstance(event, dict) and event["type"] == QaRan.__name__ and event["profile"] == profile
+    )
+
+
+def _answers_before(events: Sequence[Entry]) -> list[str]:
+    """What the last review said about each criterion."""
+    return _texts(
+        next((e.detail["answers"] for e in reversed(events) if "answers" in e.detail), [])
     )
 
 

@@ -81,8 +81,9 @@ def test_an_agent_starts_without_the_owners_sign_ins(
 ) -> None:
     install(tmp_path / "bin", name, {"events": GOOD[name]})
     job = a_job(tmp_path, effort="high", writes=writes)
+    cached = None if name == "codex" else 9
     assert run(TOOLS[name], Provider(name, name), job, env) == Reply(
-        Outcome.OK, "done", input_tokens=10, output_tokens=5
+        Outcome.OK, "done", input_tokens=10, output_tokens=5, cached_tokens=cached
     )
     got = seen(job)
     assert got["prompt"] == "Hi"

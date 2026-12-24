@@ -127,6 +127,49 @@ Name everything that blocks now, because later reviews only look at the repairs.
 {REVIEW_ANSWER}"""
 
 
+def review_again(
+    ticket: str, repair: str, files: Iterable[str], checks: str, known: Iterable[str],
+    before: Iterable[str],
+) -> str:  # fmt: skip
+    """The whole change has been read once, so only the repair is shown."""
+    listed = "\n".join(f"- {k}" for k in known) or "- none"
+    answers = "\n".join(f"- {b}" for b in before)
+    return f"""Review the repair of a change that was reviewed before. You can read the files in the
+current folder. Look at two things only: does the repair settle the causes below, and does it break
+something? Do not review again what has not changed.
+A finding blocks only if it breaks a criterion, a test, security or behavior that worked before.
+Everything else is a note with "blocking": false.
+
+The causes from earlier reviews. Name each one again under the same `cause` with its `state`:
+resolved, still_failing, regressed, awaiting_evidence or withdrawn. Keep its `blocking` as it was.
+{listed}
+
+What the last review said about each criterion. Repeat what the repair does not touch, and look
+again at the rest. "unclear" only if nothing proves it, or if the ticket can mean two things that
+need different code; `ticket_unclear` then says which.
+{answers}
+
+{ticket}
+
+## Result of the checks
+
+{checks or "The project has no checks."}
+
+## The repair
+
+```diff
+{repair or "The files are the same as at the last review."}
+```
+
+The whole change is in these files: {", ".join(files)}
+
+{_RULES}
+
+{_UNDO}
+
+{REVIEW_ANSWER}"""
+
+
 def qa(ticket: str, task: str, criteria: Iterable[str], output: str) -> str:
     asked = "\n".join(f"- {c}" for c in criteria)
     printed = f"\n## What the test command printed\n\n```\n{output}\n```\n" if output else ""

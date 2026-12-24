@@ -55,7 +55,7 @@ class Codex:
         if end is not None:
             used = end.get("usage") or {}
             tokens = (used.get("input_tokens") or 0, used.get("output_tokens") or 0)
-            return Reply(Outcome.OK, text, "", None, *tokens)
+            return Reply(Outcome.OK, text, "", None, *tokens, used.get("cached_input_tokens"))
         errors = [
             str(e.get("message") or (e.get("error") or {}).get("message") or "")
             for e in events

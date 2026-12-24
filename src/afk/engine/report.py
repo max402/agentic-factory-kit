@@ -12,6 +12,7 @@ from afk.domain.history import ArchitectReviewed, Reviewed
 from afk.domain.lifecycle import FINISHED, State
 from afk.domain.milestones import Progress, milestones
 from afk.domain.review import Verdict
+from afk.engine.cost import RAN, WASTED, Sum, short
 
 MARK = "reported"
 UNPROVEN = "unproven"
@@ -33,6 +34,7 @@ class Report:
     split: list[tuple[int, str, list[int], str]]
     milestones: list[Progress]
     sent_back: int  # reviews that asked for a repair
+    read: int  # tokens, cached ones included
     has_brief: bool
     states: dict[str, int]
     until: int  # what the coordinator gives back when it has told all of it
@@ -58,6 +60,10 @@ def collect(board: Board, after: int, now: float | None = None) -> Report:
             failed.pop(e.ticket, None)  # it went on, so the trouble is over
         if e.what in {"failed", "away"}:
             failed[e.ticket] = e.why
+    used = Sum()
+    for e in news:
+        if e.what in {RAN, WASTED}:
+            used.add(e.detail)
     made = [d for d in news_of_decisions(board, after) if d.state == "accepted"]
     told = [d for d in made if d.matters][-MOST_DECISIONS:]
     return Report(
@@ -88,6 +94,7 @@ def collect(board: Board, after: int, now: float | None = None) -> Report:
         ],
         milestones(tickets, _finished_at(board), time.time() if now is None else now),
         sum(_sent_back(e) for e in news),
+        used.read,
         bool(board.brief()),
         dict(Counter(t.state.value for t in tickets.values())),
         until,
@@ -147,7 +154,10 @@ def words(r: Report, name: Callable[[int], str]) -> str:
     if r.small:
         told.append(f"Smaller decisions: {r.small}. `afk decisions --new` lists them.")
     if r.finished or r.sent_back:
-        told.append(f"In short: {len(r.finished)} finished, {r.sent_back} sent back by a review")
+        used = f", {short(r.read)} tokens read" if r.read else ""
+        told.append(
+            f"In short: {len(r.finished)} finished, {r.sent_back} sent back by a review{used}"
+        )
     now = ", ".join(f"{n} {state}" for state, n in r.states.items()) or "no tickets"
     told = told or ["Nothing new."]
     if goals := [f"  {_milestone_line(m, name)}" for m in r.milestones if m.total]:

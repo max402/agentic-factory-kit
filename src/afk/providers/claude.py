@@ -111,17 +111,20 @@ class Claude:
         used = end.get("usage") or {}
         kinds = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
         tokens = (sum(used.get(k) or 0 for k in kinds), used.get("output_tokens") or 0)
+        cached = used.get("cache_read_input_tokens")
         text = str(end.get("result") or "")
         if not end.get("is_error"):
-            return Reply(Outcome.OK, text, "", None, *tokens)
+            return Reply(Outcome.OK, text, "", None, *tokens, cached)
         limits = [e.get("rate_limit_info") or {} for e in events if e.get("type") == LIMIT_EVENT]
         rejected = [i for i in limits if i.get("status") == "rejected"]
         if rejected or _LIMIT.search(text):
             resets = [i["resetsAt"] for i in rejected if i.get("resetsAt")]
-            return Reply(Outcome.LIMIT, "", text, max(resets, default=None), *tokens)
+            return Reply(Outcome.LIMIT, "", text, max(resets, default=None), *tokens, cached)
         away = (end.get("api_error_status") or 0) >= 500 or _AWAY.search(text)
         why = text or str(end.get("subtype") or "")
-        return Reply(Outcome.UNAVAILABLE if away else Outcome.FAILED, "", why, None, *tokens)
+        return Reply(
+            Outcome.UNAVAILABLE if away else Outcome.FAILED, "", why, None, *tokens, cached
+        )
 
     def pays(self, event: Event) -> bool:
         info = event.get("rate_limit_info") if event.get("type") == LIMIT_EVENT else None

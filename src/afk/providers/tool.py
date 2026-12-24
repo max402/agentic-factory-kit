@@ -72,6 +72,7 @@ class Reply:
     resets_at: float | None = None  # with LIMIT, when the tool says so
     input_tokens: int = 0  # cached ones included
     output_tokens: int = 0
+    cached_tokens: int | None = None  # of the input, read again for little; None: not said
 
 
 class Tool(Protocol):
