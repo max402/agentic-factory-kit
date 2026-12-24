@@ -138,6 +138,8 @@ the only decision for this ticket; if it is stuck again, it is put aside.
 - "go_on": only the open question had to be answered, which your `answer` does.
 - "drop": the ticket is not worth more work.
 
+The current folder has the change as it is now.
+
 {ticket}
 
 ## What happened so far
@@ -147,6 +149,6 @@ the only decision for this ticket; if it is stuck again, it is put aside.
 {_RULES}
 
 End your answer with this JSON object. Write question, options and why in everyday words, because
-the owner reads them:
+the owner reads them and has not seen the code. Keep each to one or two sentences:
 {{"choice": "send_back" | "fresh_budget" | "go_on" | "drop", "question": "...",
  "options": ["...", "..."], "answer": "what the next agent must know", "why": "..."}}"""

@@ -61,6 +61,12 @@ WORDS = {
     Action.ASK_OWNER: "asks the owner",
     Action.DECIDE: "decision",
 }
+CHOICES = {
+    Grant.SEND_BACK.value: "one more repair",
+    Grant.FRESH_BUDGET.value: "new reviews",
+    Grant.GO_ON.value: "go on",
+    "drop": "drop the ticket",
+}
 MOST_TRIES = 3  # in a row that came to nothing
 WRITING = {Action.BUILD, Action.REPAIR, Action.SENIOR_ATTEMPT}
 # Closer to done goes first.
@@ -597,8 +603,12 @@ class Loop:
                 usual = "nobody gave a usable answer, so the ticket gets one more round"
                 choice = answers.Choice(Grant.FRESH_BUDGET, step.reason, usual, (), "")
                 return lambda: self._decided(ticket, step, choice, None)
-            self.logs.mkdir(parents=True, exist_ok=True)
-            done = self._run(Task(Role.ANALYST, prompt, self.work.main, 1, (), logs), turn)
+            try:
+                path = self.work.prepare(n)  # with the change, which the main checkout lacks
+            except BaseException:
+                turn[1].set()
+                raise
+            done = self._run(Task(Role.ANALYST, prompt, path, 1, (), logs), turn)
             choice = answers.read_choice(done.reply.text)
             return lambda: self._decided(ticket, step, choice, done)
 
@@ -612,7 +622,7 @@ class Loop:
             self._note_run(n, Role.ANALYST, done)
         chosen = choice.grant.value if choice.grant else "drop"
         undo = f"afk ticket edit {self.name(n)} --state shaping" if not choice.grant else ""
-        said = f"{chosen}: {choice.answer}" if choice.answer else chosen
+        said = f"{CHOICES[chosen]}: {choice.answer}" if choice.answer else CHOICES[chosen]
         question = choice.question or step.reason
         self.board.put_decision(Decision(question, said, choice.why, n, choice.options, undo))
         if ticket.open_questions:
