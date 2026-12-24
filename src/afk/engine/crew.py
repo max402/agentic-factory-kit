@@ -41,6 +41,7 @@ class Task:
     folder: Path
     level: int = 1
     authors: tuple[Candidate, ...] = ()  # for a review: who wrote the change
+    logs: Path | None = None  # a new folder for this run
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ class Crew:
         readings, now = self.readings(agents), self.clock()
         return {a.name: readings[a.provider].offer(self.provider(a), a.model, now) for a in agents}
 
-    def start(self, task: Task) -> Done:
+    def start(self, task: Task, picked: Callable[[], None] = lambda: None) -> Done:
         """Runs the agent with the most to spare. Nobody: the message says what each waits for."""
         agents = self.fit(task.role, task.level, task.authors)
         if not agents:
@@ -103,6 +104,7 @@ class Crew:
                 if through := self._gaps_of(provider, job):
                     why[agent.name] = "its box is not closed, see afk doctor: " + ", ".join(through)
                     continue
+                picked()  # it has its place, so whoever comes next may look for one
                 return self._run(agent, provider, job)
         raise Nobody("; ".join(f"{name}: {reason}" for name, reason in why.items()))
 
@@ -115,7 +117,8 @@ class Crew:
 
     def _job(self, agent: Candidate, task: Task) -> Job:
         moment = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
-        logs = self.state / "runs" / f"{moment}-{task.role}-{uuid.uuid4().hex[:6]}"
+        name = f"{moment}-{task.role}-{uuid.uuid4().hex[:6]}"
+        logs = task.logs or self.state / "runs" / name
         folder, writes = task.folder.resolve(), task.role in WRITES
         private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
         return Job(task.prompt, agent.model, folder, logs, agent.effort, writes, private)

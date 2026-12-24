@@ -3,6 +3,7 @@
 from collections.abc import Callable, Mapping
 from dataclasses import fields
 from enum import Enum
+from typing import Any
 
 from afk.domain.history import (
     AfkDecided,
@@ -29,7 +30,13 @@ _KINDS: dict[str, type] = {
         OwnerAnswered, AfkDecided,
     )
 }  # fmt: skip
-_ENUMS = {"to": Senior, "verdict": Verdict, "ci": Ci, "result": QaResult, "grant": Grant}
+_ENUMS: dict[str, Callable[[Any], object]] = {
+    "to": Senior,
+    "verdict": Verdict,
+    "ci": Ci,
+    "result": QaResult,
+    "grant": Grant,
+}
 
 
 def event_to_data(event: Event) -> dict[str, object]:

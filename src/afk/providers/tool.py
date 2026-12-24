@@ -8,7 +8,6 @@ committing and commenting are left to afk.
 import json
 import os
 import shutil
-import signal
 import subprocess
 import time
 import urllib.error
@@ -21,6 +20,7 @@ from typing import Any, Protocol
 
 from afk.config.machine import Provider
 from afk.domain.staffing import Window
+from afk.machine.processes import end_group, remember
 from afk.providers.box import Box, Gap, own_folder
 
 KEEP = ("HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL")
@@ -251,10 +251,11 @@ def run(
             start_new_session=True,
         ) as process,
     ):
+        remember(process.pid, job.logs)
         try:
             late, spent = _wait(process, (out, errors), job, tool, used_up)
         finally:
-            _end(process)
+            end_group(process)
     reply = tool.reply(_events(out))
     if spent:
         return Reply(Outcome.LIMIT, reply.text, spent, reply.resets_at)
@@ -301,21 +302,6 @@ def _wait(
                 return f"stopped after {job.total:.0f} seconds", ""
             if now - heard > job.silent:
                 return f"stopped after {job.silent:.0f} seconds without output", ""
-
-
-def _end(process: subprocess.Popen[bytes]) -> None:
-    """Ends the agent and everything it started and left behind."""
-    for how in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(process.pid, how)
-        except (ProcessLookupError, PermissionError):  # macOS says the second for a dead group
-            break
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            continue
-        time.sleep(0.2)
-    process.wait()
 
 
 def _events(path: Path) -> list[Event]:

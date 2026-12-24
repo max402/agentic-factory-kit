@@ -1,0 +1,299 @@
+"""The loop with made-up agents, a made-up git and a clock that jumps."""
+
+import json
+import random
+from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from afk.board.store import Board
+from afk.config.project import Project
+from afk.domain.history import Ci
+from afk.domain.lifecycle import FINISHED, Role, State
+from afk.domain.planner import Action
+from afk.domain.staffing import Candidate
+from afk.domain.tickets import Criterion, Lane, Method, Priority, Proof, Size, Ticket
+from afk.domain.undo import Place
+from afk.engine.checks import Checked
+from afk.engine.crew import Done, Nobody, Task
+from afk.engine.loop import Loop
+from afk.providers.tool import Outcome, Reply
+from afk.workspace.git import Change
+
+DEV = Candidate("dev", "p", level=1)
+SENIOR = Candidate("senior", "p", level=3)
+PROJECT = Project(
+    "SHOP", checks=("make test",), roles={Role.DEV: (DEV,), Role.SENIOR_DEV: (SENIOR,)}
+)
+
+
+class Killed(BaseException):
+    """afk dies here."""
+
+
+@dataclass
+class Outside:
+    """What survives afk: the branches and the base branch."""
+
+    luck: random.Random
+    kill: float = 0
+    trouble: float = 0
+    now: float = 0
+    commits: dict[int, int] = field(default_factory=dict)
+    base: int = 0  # how often something was merged
+    seen: dict[int, int] = field(default_factory=dict)  # the base in each branch
+    left: set[int] = field(default_factory=set)  # changes nobody has committed
+    merged_at: dict[int, int] = field(default_factory=dict)
+    merges: list[int] = field(default_factory=list)
+    risky: set[int] = field(default_factory=set)
+    kills: int = 0
+
+    def may_die(self) -> None:
+        if self.luck.random() < self.kill:
+            self.kills += 1
+            raise Killed
+
+    # -- the workspace
+
+    main = Path()
+
+    def prepare(self, n: int) -> Path:
+        self.commits.setdefault(n, 0)
+        self.seen.setdefault(n, self.base)
+        return Path(str(n))
+
+    def head(self, n: int) -> str:
+        return f"{n}:{self.commits[n]}"
+
+    def started(self, n: int) -> bool:
+        return self.commits[n] > 0
+
+    def dirty(self, n: int) -> bool:
+        return n in self.left
+
+    def merged(self, n: int) -> bool:
+        return n in self.merged_at
+
+    def change(self, n: int, since: str = "") -> Change:  # noqa: ARG002
+        name = "db/migrations/1.sql" if n in self.risky else f"src/{n}.py"
+        return Change({name: "DROP TABLE a;" if n in self.risky else "x = 1"}, 1, "diff")
+
+    def commit(self, n: int, _: str) -> str:
+        self.may_die()
+        if n not in self.left:
+            return ""
+        self.left.discard(n)
+        self.commits[n] += 1
+        self.may_die()
+        return self.head(n)
+
+    def push(self, _: int) -> None:
+        self.may_die()
+
+    def bring_up_to_date(self, n: int, *, keep_conflict: bool = False) -> str:
+        if self.luck.random() < self.trouble / 2 and not keep_conflict:
+            return ""
+        self.commits[n] += 1
+        self.seen[n] = self.base
+        self.may_die()
+        return "" if keep_conflict else self.head(n)
+
+    def merge(self, n: int, _: str) -> str:
+        self.may_die()
+        if n in self.merged_at:
+            return f"m{self.merged_at[n]}"
+        if self.seen[n] != self.base:
+            return ""
+        self.base += 1
+        self.merged_at[n] = self.base
+        self.merges.append(n)
+        self.may_die()
+        return f"m{self.base}"
+
+    def remove(self, _: int) -> bool:
+        return True
+
+    # -- the checks
+
+    def check(self, _: Path, __: Path) -> Checked:
+        self.may_die()
+        self.now += 60
+        roll = self.luck.random()
+        if roll < self.trouble / 4:
+            return Checked(Ci.ENVIRONMENT, "no disk")
+        return Checked(Ci.FAILED if roll < self.trouble else Ci.GREEN, "output")
+
+    # -- the agents
+
+    project = PROJECT
+
+    def start(self, task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        picked()
+        self.may_die()
+        self.now += 300
+        roll = self.luck.random()
+        if roll < self.trouble / 4:
+            raise Nobody("the plans are used up")
+        agent = SENIOR if task.role is Role.SENIOR_DEV else DEV
+        logs = task.logs or Path()
+        if roll < self.trouble / 2:
+            return Done(agent, Reply(self.luck.choice(list(Outcome)[1:])), logs)
+        if task.role in {Role.DEV, Role.SENIOR_DEV}:
+            if self.luck.random() >= self.trouble / 3:
+                self.left.add(int(str(task.folder)))
+            self.may_die()
+            return Done(agent, Reply(Outcome.OK, '{"can_be_undone": "yes"}'), logs)
+        return Done(agent, Reply(Outcome.OK, json.dumps(self.answer(task))), logs)
+
+    def answer(self, task: Task) -> dict[str, object]:
+        bad = self.luck.random() < self.trouble
+        if task.role is Role.ARCHITECT:
+            found = ["a second way"] if bad else []
+            return {"approved": not bad, "findings": found, "can_be_undone": "yes"}
+        if task.role is Role.ANALYST:
+            choice = self.luck.choice(["send_back", "fresh_budget", "drop"])
+            return {"choice": choice, "why": "it is best", "answer": "do it"}
+        known = [w[2:].split(":")[0] for w in task.prompt.splitlines() if w.startswith("- C")]
+        findings: list[dict[str, object]] = [
+            {"cause": c, "state": "resolved", "blocking": True, "text": "t"} for c in known
+        ]
+        if bad:
+            new = {"cause": f"C{len(known) + 1}", "blocking": True, "text": "wrong"}
+            findings.append(new)
+        status = "fail" if bad else "pass"
+        answers = [{"id": "AC1", "status": status, "evidence": "a.py:1"}]
+        return {"criteria": answers, "findings": findings, "can_be_undone": "yes"}
+
+
+def luck_of(seed: int) -> random.Random:
+    return random.Random(seed)  # noqa: S311
+
+
+def ticket(n: int, **more: object) -> Ticket:
+    proof = Proof(Method.CI, f"test_{n}")
+    plain: dict[str, object] = {
+        "state": State.READY,
+        "story": "As a buyer I want it.",
+        "tasks": ("do it",),
+        "criteria": (Criterion("AC1", "It works.", proof),),
+        "out_of_scope": ("the rest",),
+        "files": (f"src/{n}.py",),
+        "size": Size.S,
+        "level": 1,
+        "lane": Lane.FAST,
+    }
+    return Ticket(0, f"Change {n}", **(plain | more))  # type: ignore[arg-type]
+
+
+def loop_for(board: Board, outside: Outside, folder: Path) -> Loop:
+    return Loop(
+        board,
+        outside,
+        outside,  # type: ignore[arg-type]
+        folder / "runs",
+        outside.check,
+        Place(public=False),
+        clock=lambda: outside.now,
+        say=lambda _: None,
+    )
+
+
+def run(board: Board, outside: Outside, folder: Path, rounds: int = 20_000) -> int:
+    """Until every ticket has ended or waits for the owner. Returns how often afk died."""
+    loop = loop_for(board, outside, folder)
+    for _ in range(rounds):
+        try:
+            happened = loop.round()
+        except Killed:
+            loop = loop_for(board, outside, folder)
+            loop.recover()
+            continue
+        if not happened:
+            waits = [s.not_before for s in board.steps().values() if s.not_before > outside.now]
+            if not waits:
+                return outside.kills
+            outside.now = min(waits)
+    raise AssertionError("it never ends")
+
+
+@pytest.fixture
+def board(tmp_path: Path) -> Iterator[Board]:
+    with Board.open(tmp_path / "b.db") as opened:
+        yield opened
+
+
+def test_a_ticket_goes_from_ready_to_done(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1), "me")
+    outside = Outside(luck_of(1))
+    run(board, outside, tmp_path)
+    assert board.ticket(n).state is State.DONE
+    assert outside.merges == [n]
+    assert board.steps() == {}
+
+
+def test_a_risky_merge_waits_for_the_owner_and_nothing_else_does(
+    board: Board, tmp_path: Path
+) -> None:
+    risky, plain = board.add(ticket(1), "me"), board.add(ticket(2), "me")
+    outside = Outside(luck_of(1), risky={risky})
+    run(board, outside, tmp_path)
+    assert outside.merges == [plain]
+    (asked,) = board.decisions()
+    assert (asked.ticket, asked.state) == (risky, "waiting")
+    assert "cannot be undone" in asked.question
+
+
+def test_more_important_and_blocking_tickets_go_first(board: Board, tmp_path: Path) -> None:
+    low = board.add(ticket(1, priority=Priority.P2), "me")
+    blocker = board.add(ticket(2, priority=Priority.P2), "me")
+    high = board.add(ticket(3, priority=Priority.P1, blocked_by=frozenset({blocker})), "me")
+    outside = Outside(luck_of(1))
+    loop = loop_for(board, outside, tmp_path)
+    assert [t.number for t, _ in loop.queue()] == [blocker, low]
+    run(board, outside, tmp_path)
+    assert outside.merges.index(blocker) < outside.merges.index(high)
+
+
+def test_tickets_with_the_same_files_do_not_run_together(board: Board, tmp_path: Path) -> None:
+    first = board.add(ticket(1), "me")
+    second = board.add(ticket(2, files=("src/1.py",)), "me")
+    loop = loop_for(board, Outside(luck_of(1)), tmp_path)
+    board.move(first, State.BUILDING, "me")
+    assert [(t.number, s.action) for t, s in loop.queue()] == [(first, Action.BUILD)]
+    assert "same files" in loop.why(second)
+
+
+@pytest.mark.parametrize(("seed", "count"), [(0, 200), (1, 40), (2, 40), (3, 40), (4, 40)])
+def test_many_tickets_with_trouble_and_kills(
+    board: Board, tmp_path: Path, seed: int, count: int
+) -> None:
+    luck = luck_of(seed)
+    numbers: list[int] = []
+    for i in range(1, count + 1):
+        blockers = frozenset(luck.sample(numbers, 1)) if numbers and luck.random() < 0.2 else ()
+        numbers.append(
+            board.add(
+                ticket(
+                    i,
+                    lane=luck.choice(list(Lane)),
+                    priority=luck.choice([Priority.P1, Priority.P2]),
+                    blocked_by=frozenset(blockers),
+                ),
+                "me",
+            )
+        )
+    outside = Outside(luck, kill=0.02, trouble=0.2)
+    kills = run(board, outside, tmp_path)
+    assert kills > count / 10
+    assert max(Counter(outside.merges).values()) == 1  # nothing is merged twice
+    tickets = board.tickets()
+    done = {n for n, t in tickets.items() if t.state is State.DONE}
+    assert done == set(outside.merges)  # and nothing is forgotten
+    assert len(done) > count / 3
+    for n, t in tickets.items():
+        ended = t.state in FINISHED | {State.PARKED}
+        stuck_behind = any(tickets[b].state is not State.DONE for b in t.blocked_by)
+        assert ended or stuck_behind, (n, t.state, loop_for(board, outside, tmp_path).why(n))

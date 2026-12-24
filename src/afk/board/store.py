@@ -247,8 +247,12 @@ class Board:
     # ------------------------------------------------------------------------------ reading
 
     def tickets(self) -> dict[int, Ticket]:
+        return self._load("number = number", "ticket = ticket")
+
+    def _load(self, which: str, whose: str, *numbers: int) -> dict[int, Ticket]:
         links: dict[int, dict[str, object]] = {}
-        for number, kind, other in self._db.execute("SELECT ticket, type, other FROM link"):
+        rows = self._db.execute(f"SELECT ticket, type, other FROM link WHERE {whose}", numbers)  # noqa: S608
+        for number, kind, other in rows:
             mine = links.setdefault(number, {})
             if kind == Link.BLOCKED_BY:
                 mine[kind] = [*_list(mine.get(kind)), other]
@@ -256,7 +260,11 @@ class Board:
                 mine[kind] = other
         names = ", ".join(f'"{c}"' for c in COLUMNS)
         out = {}
-        for *values, body in self._db.execute(f"SELECT {names}, body FROM ticket ORDER BY number"):  # noqa: S608
+        rows = self._db.execute(
+            f"SELECT {names}, body FROM ticket WHERE {which} ORDER BY number",  # noqa: S608
+            numbers,
+        )
+        for *values, body in rows:
             data = dict(zip(COLUMNS, values, strict=True)) | json.loads(body)
             data["infrastructure"] = bool(data["infrastructure"])
             data |= links.get(data["number"], {})
@@ -265,7 +273,7 @@ class Board:
 
     def ticket(self, number: int) -> Ticket:
         try:
-            return self.tickets()[number]
+            return self._load("number = ?", "ticket = ?", number)[number]
         except KeyError:
             raise BoardError(f"there is no ticket {number}") from None
 

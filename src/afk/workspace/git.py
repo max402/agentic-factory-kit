@@ -196,9 +196,9 @@ class Workspace:
     @staticmethod
     def _run(folder: Path, command: Sequence[str]) -> subprocess.CompletedProcess[str]:
         safe = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
-        safe += ("-c", "commit.gpgSign=false", "-c", "core.quotePath=false")
+        plain = ("-c", "commit.gpgSign=false", "-c", "core.quotePath=false")
         return subprocess.run(
-            ["git", *safe, *command],  # noqa: S607
+            ["git", *safe, *plain, *command],  # noqa: S607
             check=False,
             capture_output=True,
             text=True,

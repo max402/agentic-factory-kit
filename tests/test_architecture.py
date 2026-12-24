@@ -16,7 +16,7 @@ MAY_IMPORT: dict[str, set[str]] = {
     "board": {"domain"},
     "forge": {"board", "domain"},
     "machine": set(),
-    "providers": {"config", "domain"},
+    "providers": {"config", "domain", "machine"},
     "workspace": set(),
     "engine": {"board", "config", "domain", "machine", "providers", "workspace"},
     "cli": {"board", "config", "domain", "engine", "forge", "machine", "providers"},
