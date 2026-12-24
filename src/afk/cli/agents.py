@@ -14,6 +14,7 @@ from afk.config.project import ConfigError, load, main_checkout
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate, Offer, independent
 from afk.engine.crew import Crew, Task
+from afk.forge.app import REVIEWER, WRITER, app_problems, request
 from afk.machine.slots import run_heavy
 from afk.providers.tool import Outcome
 
@@ -56,11 +57,29 @@ def _room(offer: Offer) -> str:
 def doctor(args: argparse.Namespace) -> int:
     team = crew(args)
     problems = team.problems() + team.open_boxes(main_checkout(args.project))
+    problems += _way_to_github(team)
     if args.json:
         print(json.dumps(problems, indent=2))
     else:
         print("\n".join(problems) or "every agent can start")
     return 1 if problems else 0
+
+
+def _way_to_github(team: Crew) -> list[str]:
+    project, machine = team.project, team.machine
+    if not project.repo:
+        return []
+    if not (machine.writer and machine.reviewer):
+        return [f"no pull requests: the two GitHub apps are missing in {machine_file()}"]
+    writer = WRITER | ({"issues": "write"} if project.copy_tickets else {})
+    return [
+        f"the GitHub {who} {problem}"
+        for who, app, needs in (
+            ("writer", machine.writer, writer),
+            ("reviewer", machine.reviewer, REVIEWER),
+        )
+        for problem in app_problems(app, project.repo, needs, request)
+    ]
 
 
 def try_one(args: argparse.Namespace) -> int:

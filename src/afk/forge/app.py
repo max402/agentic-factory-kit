@@ -7,7 +7,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
@@ -21,6 +21,9 @@ MOST = 20 * 1024 * 1024  # bytes of one answer
 
 # Method, path, body -> the answer, or its text when it is no JSON.
 type Call = Callable[[str, str, object], Any]
+type Send = Callable[[str, str, object, str], Any]  # with the sign-in
+WRITER = {"contents": "write", "pull_requests": "write", "actions": "write"}
+REVIEWER = {"pull_requests": "write"}
 
 
 class NotFoundError(GithubError):
@@ -97,7 +100,7 @@ class SignedIn:
 
     app: GithubApp
     repo: str
-    send: Callable[[str, str, object, str], Any] = request
+    send: Send = request
     clock: Callable[[], float] = time.time
     _token: str = ""
     _until: float = 0
@@ -142,6 +145,23 @@ class SignedIn:
         if done.returncode:
             raise GithubError("the key of the GitHub app cannot be used")
         return (text + b"." + _b64(done.stdout)).decode()
+
+
+def app_problems(app: GithubApp, repo: str, needs: Mapping[str, str], send: Send) -> list[str]:
+    """Why the app cannot do its part in the repository. Reads only, and shows no token."""
+    try:
+        me = f"Bearer {SignedIn(app, repo)._own_word()}"  # noqa: SLF001
+        has = send("GET", f"/repos/{repo}/installation", None, me)["permissions"]
+    except NotFoundError:
+        return [f"is not installed for {repo}"]
+    except GithubError as error:
+        return [str(error)]
+    enough = {"read": {"read", "write"}, "write": {"write"}}
+    return [
+        f"may not {level} {name.replace('_', ' ')}"
+        for name, level in needs.items()
+        if has.get(name) not in enough[level]
+    ]
 
 
 def _b64(data: bytes) -> bytes:

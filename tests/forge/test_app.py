@@ -8,7 +8,7 @@ import pytest
 
 from afk.config.machine import GithubApp, parse_machine
 from afk.config.project import ConfigError
-from afk.forge.app import SignedIn
+from afk.forge.app import NotFoundError, SignedIn, app_problems
 
 
 @pytest.fixture
@@ -65,3 +65,21 @@ def test_the_two_apps_are_read_and_their_keys_are_closed_to_agents() -> None:
         parse_machine({"github": apps | {"reviewer": apps["writer"]}})
     with pytest.raises(ConfigError, match="needs writer and reviewer"):
         parse_machine({"github": {"writer": apps["writer"]}})
+
+
+def test_doctor_names_what_an_app_may_not_do(key: Path) -> None:
+    app = GithubApp("12", str(key))
+
+    def send(_method: str, path: str, _body: object, _who: str) -> object:
+        if "gone" in path:
+            raise NotFoundError("404")
+        return {"permissions": {"contents": "write", "pull_requests": "read"}}
+
+    needs = {"contents": "read", "pull_requests": "write", "actions": "write"}
+    assert app_problems(app, "a/b", needs, send) == [
+        "may not write pull requests",
+        "may not write actions",
+    ]
+    assert app_problems(app, "a/gone", needs, send) == ["is not installed for a/gone"]
+    missing = GithubApp("12", str(key) + "x")
+    assert app_problems(missing, "a/b", needs, send) == ["the key of the GitHub app cannot be used"]

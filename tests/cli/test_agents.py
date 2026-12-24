@@ -169,3 +169,10 @@ def test_the_repository_is_read_from_the_checkout(shop: Path, remote: str, repo:
     if remote:
         subprocess.run(["git", "remote", "add", "origin", remote], check=True)
     assert repo_of(shop) == repo
+
+
+def test_doctor_asks_for_the_two_apps(shop: Path, afk: Run) -> None:
+    configure(shop)
+    file = shop / ".afk/config.toml"
+    file.write_text(CONFIG.replace('"SHOP"', '"SHOP"\nrepo = "a/shop"'), encoding="utf-8")
+    assert "the two GitHub apps are missing in " in afk("doctor")[1]
