@@ -4,7 +4,9 @@ happen. Run every command in that folder.
 
 1. Run `afk report`. It prints the news since the last session.
 2. Tell the owner in everyday words, in this order: what waits because it cannot be undone, which
-   decisions afk took and why, what was finished, what needs attention. Describe what users get, not
+   decisions afk took and why, what was finished, what needs attention. What stands under "Found by
+   afk" is an idea that nobody works on: say it in one line and ask whether the owner wants it. A yes
+   to one is `afk ticket edit N --state shaping`. Describe what users get, not
    files. If nothing is new, one line is enough. Use only facts from the report or from what you
    looked up. Then ask what the owner wants to talk about.
 3. Answer questions. Look things up with `afk ticket show N`, `afk why N`, `afk decisions TEXT` and
