@@ -21,6 +21,7 @@ from afk.engine.crew import Nobody
 from afk.forge.github import GithubError, ask_gh, read_issues
 from afk.forge.issues import MOST
 from afk.forge.sync import ImportReport, MirrorPlan, import_issues, plan_mirror
+from afk.machine.login import LoginError
 from afk.providers.tool import ToolError
 from afk.workspace.git import GitError
 
@@ -30,6 +31,7 @@ ERRORS = (
     FormError,
     GitError,
     GithubError,
+    LoginError,
     Nobody,
     ToolError,
     ValueError,
@@ -408,3 +410,7 @@ def _field_options(parser: argparse.ArgumentParser) -> None:
         "--file", metavar="JSON", help="fields as `afk ticket show --json` prints them; - for stdin"
     )
     _signed(parser)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

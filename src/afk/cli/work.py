@@ -27,6 +27,7 @@ from afk.forge.github import ask_gh, read_issues, repo_of
 from afk.forge.issues import Copies, copy_now
 from afk.forge.pulls import Pulls
 from afk.forge.sync import MirrorPlan, import_issues
+from afk.machine.login import AtLogin
 from afk.providers.catalog import STEERING
 from afk.workspace.git import Workspace
 
@@ -152,6 +153,28 @@ def _stop(desk: Desk) -> None:
     desk.say({"stopped": stopped}, said)
 
 
+def at_login(desk: Desk) -> AtLogin:
+    checkout = main_checkout(desk.args.project).resolve()
+    return AtLogin(desk.project.key, checkout, _state(desk) / "loop.log", os.environ)
+
+
+def _login(desk: Desk) -> None:
+    start = at_login(desk)
+    if desk.args.what == "show":
+        desk.say({"file": str(start.file), "text": start.text()}, start.text().rstrip())
+    elif desk.args.what == "on":
+        start.turn_on()
+        said = f"on: the loop runs now and after each login. It writes to {start.log}"
+        desk.say({"on": True, "file": str(start.file)}, said)
+    elif desk.args.what == "off":
+        was = start.turn_off()
+        said = "off, and the loop that it had started has ended" if was else "it was off already"
+        desk.say({"on": False}, said)
+    else:
+        on = start.is_on()
+        desk.say({"on": on}, "on" if on else "off; `afk login on` starts the loop at each login")
+
+
 def _report(desk: Desk) -> None:
     board = desk.board
     if desk.args.told is not None:
@@ -199,6 +222,9 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     command(into, "pause", _pause, "finish what runs and start nothing new")
     command(into, "resume", _resume, "end the pause")
     command(into, "stop", _stop, "end the loop and the agents it runs")
+
+    login = command(into, "login", _login, "start the loop by itself at each login on this Mac")
+    login.add_argument("what", nargs="?", choices=["on", "off", "show"], help="show: the file")
 
     report = command(into, "report", _report, "the news since the last session")
     report.add_argument("--since", choices=["last", "start"], default="last")

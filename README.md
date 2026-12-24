@@ -47,6 +47,7 @@ base = "main"           # the branch that changes are merged into
 [policy]
 public_ok = false       # afk may push to and merge in this public repository
 deploys = false         # a merge into the base branch deploys by itself, so each one waits for you
+copy_tickets = false    # copy the tickets to GitHub issues
 
 [paths]
 sensitive = ["login/*"]    # makes a ticket a careful one
@@ -55,6 +56,11 @@ cannot_undo = ["legal/*"]  # the merge waits for you
 [checks]
 commands = ["make test"]   # must pass on every commit, run by afk on this machine
 minutes = 30
+
+[qa.shop]                  # a way to try the product; a criterion can ask for it by its name
+command = "make smoke"     # its output must say how many tests ran
+task = "start the shop and buy something, the way a customer would"  # done by an agent with the role qa
+minutes = 15
 ```
 
 | Command | What it does |
@@ -63,7 +69,8 @@ minutes = 30
 | `afk ready` | The tickets that can start now, the first one first |
 | `afk link SHOP-2 blocked-by SHOP-1` | Also `part-of` and `discovered-from` |
 | `afk import github` | Reads the issues with the `gh` program. A second run creates nothing twice and leaves tickets alone that you changed here |
-| `afk sync --dry-run` | Shows what a copy to GitHub would change. Writing is not built yet |
+| `afk sync --dry-run` | Shows what a copy to GitHub would change |
+| `afk sync` | Copies the tickets to GitHub issues, one way. Off until `copy_tickets` is true. Then `afk run` does it every five minutes. What a person changed on GitHub is left alone |
 
 All of them accept `--json`. The board is one file under `~/.local/share/afk/`, with a daily backup under `~/.local/state/afk/backups/`.
 
@@ -83,11 +90,16 @@ It gives every ticket its next step until you stop it. Each ticket has a checkou
 | `afk report` | The news since the last session |
 | `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else |
 | `afk approve 14` | Allows one step that cannot be undone |
+| `afk login on`, `off`, `show` | macOS: starts the loop at each login, and again after a breakdown. `show` prints the file and changes nothing |
 | `afk session` | The instructions for a coding tool that goes through the news with you |
 
 **What waits for you.** afk decides by itself and reports it. Only what cannot be undone waits: a merge that may lose data, release, deploy, or change access or guards, and one that an agent has doubts about. A yes counts for that one change.
 
-**GitHub.** afk needs two GitHub apps of yours, because nobody can approve an own change. They need write access to contents, pull requests and actions, and to workflows if tickets change those. Install both on the repository and put into `machine.toml`:
+**Big wishes.** What is too big for one ticket is split into parts, 8 at most. The parts are worked out and built one by one.
+
+**After the merge.** What can be seen only then is checked by a CI job or by QA. If it is not met, afk writes a bug and works on it.
+
+**GitHub.** afk needs two GitHub apps of yours, because nobody can approve an own change. They need write access to contents, pull requests and actions, to workflows if tickets change those, and to issues if tickets are copied. Install both on the repository and put into `machine.toml`:
 
 ```toml
 [github]
