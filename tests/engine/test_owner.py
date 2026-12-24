@@ -5,7 +5,9 @@ import pytest
 from afk.board.store import Board, BoardError, Decision
 from afk.domain.history import Worked
 from afk.domain.lifecycle import State
+from afk.domain.tickets import Ticket
 from afk.engine import owner
+from afk.engine.crew import Task
 from afk.engine.report import MARK, collect, words
 from tests.engine.test_loop import Outside, board, luck_of, run, ticket
 
@@ -83,3 +85,29 @@ def test_the_report_forgets_a_trouble_that_is_over(board: Board) -> None:
     assert collect(board, 0).trouble == []
     board.note(n, "afk", "failed", "work it out: no answer")
     assert [t[2] for t in collect(board, 0).trouble] == ["work it out: no answer"]
+
+
+def test_the_report_shows_what_matters_and_counts_the_rest(board: Board) -> None:
+    n = board.add(ticket(1), "me")
+    for i in range(1, 13):
+        board.put_decision(Decision(f"Question {i}?", "yes", "so", n, matters=i > 3))
+    got = collect(board, 0)
+    assert [d.number for d in got.decided] == list(range(6, 13))
+    assert "Smaller decisions: 5. `afk decisions --new` lists them." in words(got, name)
+    later = collect(board, got.until)
+    assert (later.decided, later.small) == ([], 0)
+    assert "Smaller" not in words(later, name)
+
+
+def test_a_wish_tells_one_decision_at_most(board: Board, tmp_path: Path) -> None:
+    class Eager(Outside):
+        def answer(self, task: Task) -> dict[str, object]:
+            said = super().answer(task)
+            if "decisions" in said:
+                one = {"question": "Which?", "chosen": "red", "why": "plain", "matters": True}
+                said["decisions"] = [one, one, {**one, "matters": "yes"}]
+            return said
+
+    board.move(board.add(Ticket(0, "A wish"), "me"), State.SHAPING, "me")
+    run(board, Eager(luck_of(1)), tmp_path)
+    assert [d.matters for d in board.decisions()] == [True, False, False]

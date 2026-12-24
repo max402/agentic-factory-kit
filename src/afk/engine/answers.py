@@ -53,6 +53,7 @@ class Choice:
     why: str
     options: tuple[str, ...]
     answer: str
+    matters: bool = False
 
 
 def last_object(text: str) -> dict[str, Any]:
@@ -241,6 +242,7 @@ def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = Tru
                 str(d["why"]),
                 tuple(str(o) for o in d.get("options") or ()),
                 str(d["chosen"]),
+                d.get("matters") is True,
             )
             for d in data.get("decisions") or ()
         )

@@ -89,7 +89,7 @@ It gives every ticket its next step until you stop it. Each ticket has a checkou
 | `afk run --only-proofs` | Lets the analyst add missing proofs to tickets that are ready otherwise, for example after an import. Their words stay, nothing is built or pushed |
 | `afk status`, `afk why SHOP-1` | Where each ticket is, and why |
 | `afk report` | The news since the last session |
-| `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else |
+| `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else. The report shows only the few that matter, 7 at most; `afk decisions --new` lists all since the last session |
 | `afk approve 14` | Allows one step that cannot be undone |
 | `afk login on`, `off`, `show` | macOS: starts the loop at each login, and again after a breakdown. `show` prints the file and changes nothing |
 | `afk session` | The instructions for a coding tool that goes through the news with you |

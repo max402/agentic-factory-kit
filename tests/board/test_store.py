@@ -234,7 +234,7 @@ def test_one_backup_a_day_that_can_be_opened(tmp_path: Path) -> None:
                 new(board)
     kept = sorted(backups.iterdir())
     assert len(kept) == 30
-    assert kept[-1].name == "2026-02-09-v2.db"
+    assert kept[-1].name == "2026-02-09-v3.db"
     with Board.open(kept[-1]) as board:
         assert len(board.tickets()) == 78
 
@@ -264,3 +264,17 @@ def test_processes_that_write_at_once_do_not_disturb_each_other(tmp_path: Path) 
     assert [p.wait(timeout=60) for p in running] == [0] * 4
     with Board.open(path) as board:
         assert list(board.tickets()) == list(range(1, 81))
+
+
+def test_decisions_of_an_older_board_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "board.db"
+    monkeypatch.setattr("afk.board.store.MIGRATIONS", MIGRATIONS[:2])
+    with Board.open(path) as board:
+        board._db.execute(  # noqa: SLF001  written the way the older afk did
+            "INSERT INTO decision VALUES (1, NULL, '', 'accepted', 'Q?', '[]', 'a', '', '', '', '')"
+        )
+    monkeypatch.undo()
+    with Board.open(path) as board:
+        assert [(d.question, d.matters) for d in board.decisions()] == [("Q?", False)]

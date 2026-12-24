@@ -183,8 +183,11 @@ def shape(
     return f"""Turn this wish into a ticket that a developer can build without asking. Look at the
 code in the current folder first. Keep what the ticket already says, the owner's words above all.
 Where something is open, choose the simplest thing that serves the goal and list it under
-`decisions`, but only what users of the product notice, 3 at most. Settle technical details in the
-criteria without listing them. Choose nothing where the owner has spoken.
+`decisions`, but only what users of the product notice, 3 at most. `matters` is true for at most one
+of them, and usually for none: only if the owner would probably want to be asked, because the other
+choice gives a different product or is hard to change later. Wording, formats, names and rare cases
+never matter. Settle technical details in the criteria without listing them. Choose nothing where
+the owner has spoken.
 {again}{SPLIT if may_split else ""}
 - `story`: who wants what, and why.
 - `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
@@ -209,7 +212,8 @@ the code:
 {{"story": "...", "tasks": ["..."], "files": ["..."], "out_of_scope": ["..."],
  "criteria": [{{"id": "AC1", "text": "...", "proof": {{"method": "ci", "name": "test_..."}}}}],
  "size": "S", "level": 1, "lane": "standard", "left_over": [],
- "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "..."}}]}}"""
+ "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "...",
+   "matters": false}}]}}"""
 
 
 def prove(ticket: str, wrong: str, asked: Iterable[str], profiles: Mapping[str, str]) -> str:

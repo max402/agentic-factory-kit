@@ -95,6 +95,9 @@ MIGRATIONS = [
     ) STRICT;
     CREATE TABLE mark (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
     """,
+    """
+    ALTER TABLE decision ADD COLUMN matters INTEGER NOT NULL DEFAULT 0; -- the owner should hear it
+    """,
 ]
 COLUMNS = (
     "number", "kind", "title", "state", "waiting", "lane", "size", "level", "infrastructure",
@@ -150,6 +153,7 @@ class Decision:
     state: str = "accepted"  # accepted, changed, waiting, approved
     commit: str = ""
     words: str = ""  # the owner's
+    matters: bool = False  # worth the owner's time; the others are only counted in the report
     number: int = 0
     at: str = ""
 
@@ -321,7 +325,16 @@ class Board:
         columns = ", ".join(f'"{n}"' for n in names)
         rows = self._db.execute(f"SELECT {columns} FROM decision ORDER BY number")  # noqa: S608
         found: list[dict[str, Any]] = [dict(zip(names, row, strict=True)) for row in rows]
-        return [Decision(**{**d, "options": tuple(json.loads(d["options"]))}) for d in found]
+        return [
+            Decision(
+                **{
+                    **d,
+                    "options": tuple(json.loads(d["options"])),
+                    "matters": bool(d["matters"]),
+                }
+            )
+            for d in found
+        ]
 
     def changed_by_others(self, who: str) -> set[int]:
         """Tickets that somebody other than `who` has touched."""

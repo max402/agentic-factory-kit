@@ -1073,8 +1073,12 @@ class Loop:
         who = done.agent.name
         self._note_run(n, Role.ANALYST, done)
         self.board.edit(n, from_data(shaped.fields) | {"open_questions": ()}, who, "worked out")
+        told = False
         for d in shaped.decisions:
-            self.board.put_decision(Decision(d.question, d.answer, d.why, n, d.options), who)
+            matters, told = d.matters and not told, told or d.matters  # one for each ticket
+            self.board.put_decision(
+                Decision(d.question, d.answer, d.why, n, d.options, matters=matters), who
+            )
         for text in shaped.left_over:  # an idea, so that it is in the report and not forgotten
             rest = Ticket(0, text.strip()[:80] or "The rest", story=text, discovered_from=n)
             self.board.add(rest, who, f"left over from {self.name(n)}")
@@ -1112,7 +1116,10 @@ class Loop:
         undo = f"afk ticket edit {self.name(n)} --state shaping" if not choice.grant else ""
         said = f"{CHOICES[chosen]}: {choice.answer}" if choice.answer else CHOICES[chosen]
         question = choice.question or step.reason
-        self.board.put_decision(Decision(question, said, choice.why, n, choice.options, undo))
+        dropped = choice.grant is None  # how a ticket got out of a dead end is afk's own business
+        self.board.put_decision(
+            Decision(question, said, choice.why, n, choice.options, undo, matters=dropped)
+        )
         if ticket.open_questions:
             self.board.edit(n, {"open_questions": ()}, who, choice.answer)
         if not choice.grant:

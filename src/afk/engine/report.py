@@ -11,12 +11,14 @@ MARK = "reported"
 UNPROVEN = "unproven"
 SPLIT = "split"
 OWNER = "owner"
+MOST_DECISIONS = 7  # more is no conversation any more
 
 
 @dataclass(frozen=True)
 class Report:
     waiting: list[Decision]
-    decided: list[Decision]
+    decided: list[Decision]  # those that matter
+    small: int  # how many more there are
     finished: list[tuple[int, str]]
     parked: list[tuple[int, str, str]]
     trouble: list[tuple[int, str, str]]
@@ -27,10 +29,16 @@ class Report:
     until: int  # what the coordinator gives back when it has told all of it
 
 
+def news_of_decisions(board: Board, after: int) -> list[Decision]:
+    """Made or changed since then."""
+    news, _ = board.news(after)
+    new = {int(str(e.detail["number"])) for e in news if e.what == DECISION}
+    return [d for d in board.decisions() if d.number in new]
+
+
 def collect(board: Board, after: int) -> Report:
     news, until = board.news(after)
-    tickets, decisions = board.tickets(), {d.number: d for d in board.decisions()}
-    new = dict.fromkeys(int(str(e.detail["number"])) for e in news if e.what == DECISION)
+    tickets, decisions = board.tickets(), board.decisions()
     moved: dict[int, tuple[str, str]] = {}
     failed: dict[int, str] = {}
     for e in news:
@@ -41,9 +49,12 @@ def collect(board: Board, after: int) -> Report:
             failed.pop(e.ticket, None)  # it went on, so the trouble is over
         if e.what in {"failed", "away"}:
             failed[e.ticket] = e.why
+    made = [d for d in news_of_decisions(board, after) if d.state == "accepted"]
+    told = [d for d in made if d.matters][-MOST_DECISIONS:]
     return Report(
-        [d for d in decisions.values() if d.state == "waiting"],
-        [decisions[n] for n in new if decisions[n].state == "accepted"],
+        [d for d in decisions if d.state == "waiting"],
+        told,
+        len(made) - len(told),
         [(n, tickets[n].title) for n, (state, _) in moved.items() if state == State.DONE],
         [
             (n, tickets[n].title, why)
@@ -103,6 +114,8 @@ def words(r: Report, name: Callable[[int], str]) -> str:
         for head, lines in parts
         if lines
     ]
+    if r.small:
+        told.append(f"Smaller decisions: {r.small}. `afk decisions --new` lists them.")
     now = ", ".join(f"{n} {state}" for state, n in r.states.items()) or "no tickets"
     return "\n\n".join([*(told or ["Nothing new."]), f"The board now: {now}"])
 

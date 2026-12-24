@@ -19,7 +19,7 @@ from afk.engine import owner
 from afk.engine.checks import has_room, run_checks
 from afk.engine.crew import Crew
 from afk.engine.loop import Loop
-from afk.engine.report import MARK, collect, decision_line, words
+from afk.engine.report import MARK, collect, decision_line, news_of_decisions, words
 from afk.engine.service import Switches, serve
 from afk.engine.watch import forecast, forecast_words
 from afk.forge.app import SignedIn
@@ -194,6 +194,9 @@ def _decisions(desk: Desk) -> None:
     found = [
         d for d in desk.board.decisions() if text in f"{d.question} {d.chosen} {d.why}".lower()
     ]
+    if desk.args.new:
+        since = {d.number for d in news_of_decisions(desk.board, desk.board.mark(MARK))}
+        found = [d for d in found if d.number in since]
     lines = [f"{d.state:<9}{decision_line(d, desk.name)}" for d in found]
     desk.say([asdict(d) for d in found], "\n".join(lines) or "none")
 
@@ -239,6 +242,7 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     report.add_argument("--told", type=int, metavar="N", help="the owner knows all up to here")
     decisions = command(into, "decisions", _decisions, "all decisions, or those with a text")
     decisions.add_argument("text", nargs="*")
+    decisions.add_argument("--new", action="store_true", help="only those since the last session")
     approve = command(into, "approve", _approve, "allow one step that cannot be undone")
     approve.add_argument("number", type=int)
     change = command(into, "change", _change, "decide something else than afk did, or say no")
