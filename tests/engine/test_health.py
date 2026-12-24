@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from afk.board.store import Board
-from afk.domain.lifecycle import State
+from afk.domain.lifecycle import Role, State
 from afk.domain.staffing import Candidate
 from afk.engine.answers import BadAnswerError
 from afk.engine.cost import RAN, WASTED
@@ -207,3 +207,21 @@ def test_an_answer_has_to_name_everything_once() -> None:
     for wrong in map(json.dumps, bad):
         with pytest.raises(BadAnswerError):
             read_health(wrong, 1, [])
+
+
+def test_a_ticket_that_the_owner_finishes_first_stays_as_the_owner_wants_it(
+    board: Board, tmp_path: Path
+) -> None:
+    n = board.add(ticket(1, state=State.SHAPING, criteria=()), "me")
+    outside, plain = Outside(luck_of(1)), Outside.answer
+
+    def answer(task: Task) -> dict[str, object]:
+        if task.role is Role.ANALYST and board.ticket(n).state is State.SHAPING:
+            board.edit(n, {"title": "Mine", "criteria": ticket(1).criteria}, "owner")
+            board.move(n, State.READY, "owner")
+        return plain(outside, task)
+
+    outside.answer = answer  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert (board.ticket(n).title, board.ticket(n).state) == ("Mine", State.DONE)
+    assert not board.noted("failed")

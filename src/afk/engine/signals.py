@@ -64,7 +64,7 @@ def _same_faults(news: Sequence[Entry]) -> list[Signal]:
             found[f"{e.what}: {_plain(e.why)}"].append(e)
     return [
         Signal(
-            what, f"The same trouble, {len(es)} times: {es[-1].why[:200]}", len(es), _tickets(es),
+            what, f"{_times(es)}: {es[-1].why[:200]}", len(es), _tickets(es),
             tuple(map(_words, es[-3:])),
         )
         for what, es in found.items()
@@ -161,6 +161,11 @@ def _stands(everything: Sequence[Entry], tickets: Mapping[int, Ticket], now: flo
 def _state(entry: Entry) -> object:
     state = entry.detail.get("state")
     return state[-1] if isinstance(state, list) else None
+
+
+def _times(entries: Sequence[Entry]) -> str:
+    n = len(entries)
+    return "afk broke down once" if n == 1 else f"The same trouble, {n} times"
 
 
 def _words(entry: Entry) -> str:

@@ -1317,6 +1317,9 @@ class Loop:
     def _shaped(self, n: int, done: Done, shaped: answers.Shaped) -> None:
         who = done.agent.name
         self._note_run(n, Role.ANALYST, done)
+        if self.board.ticket(n).state is not State.SHAPING:
+            self.board.note(n, WHO, "dropped", "the owner has moved the ticket in the meantime")
+            return
         self.board.edit(n, from_data(shaped.fields) | {"open_questions": ()}, who, "worked out")
         told = False
         for d in shaped.decisions:
