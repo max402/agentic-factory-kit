@@ -193,6 +193,38 @@ def test_what_builds_on_a_changed_decision_waits_for_the_change(world: World) ->
     assert f"SHOP-{new}" in world.loop.why(working)
 
 
+def test_a_change_does_not_wait_for_the_ticket_that_waits_for_it(world: World) -> None:
+    first = world.add(1, files=("a.txt",))
+    world.run()
+    working = world.add(2, files=("a.txt",), blocked_by=frozenset({first}))
+    world.board.move(working, State.BUILDING, "me")
+    world.board.happened(working, "dev", Worked("abc"))
+    world.board.move(working, State.CHECKING, "me")
+    world.board.put_decision(Decision("How long are searches kept?", "90 days", "short", first))
+    owner.change(world.board, 1, "one year")
+    new = max(world.board.tickets())
+    tickets = world.board.tickets()
+    tickets[new] = replace(tickets[new], files=("a.txt",))
+    assert world.loop._in_the_way(tickets[new], tickets) == []  # noqa: SLF001
+    tickets[working] = replace(tickets[working], blocked_by=frozenset())
+    assert world.loop._in_the_way(tickets[new], tickets) == [working]  # noqa: SLF001
+
+
+def test_a_repair_of_the_base_branch_does_not_wait_for_what_waits_for_it(world: World) -> None:
+    held = world.add(1, files=("a.txt",))
+    break_main(world)
+    world.team.files = repairs(world)
+    shaped = work_out
+
+    def same_files(task: Task) -> dict[str, object]:
+        return shaped(task) | {"files": ["a.txt"]}
+
+    world.team.analyst = same_files
+    world.run()
+    (bug,) = bugs(world)
+    assert {world.board.ticket(n).state for n in (held, bug)} == {State.DONE}
+
+
 def test_a_ticket_that_waited_for_the_whole_waits_for_a_change_of_a_part(world: World) -> None:
     epic = world.board.add(replace(ticket(1), kind=Kind.EPIC, state=State.SHAPING), "me")
     part = world.add(2, part_of=epic)

@@ -40,7 +40,7 @@ from afk.domain.history import (
 from afk.domain.lanes import lane_for_change
 from afk.domain.lifecycle import FINISHED, Role, State, after_work
 from afk.domain.planner import Action, Situation, Step, Waiting, next_step, senior_available
-from afk.domain.priority import open_blockers, queue_key, settle_priorities
+from afk.domain.priority import open_blockers, queue_key, settle_priorities, waits_for
 from afk.domain.proofs import lacks_only_proofs, proof_problems, required_profiles
 from afk.domain.review import (
     Status,
@@ -371,7 +371,9 @@ class Loop:
         return future
 
     def _in_the_way(self, ticket: Ticket, tickets: Mapping[int, Ticket]) -> list[int]:
-        """Open tickets that change the same files."""
+        """Open tickets that change the same files, except those that wait for this one."""
+        bug = self.base.held_for(tickets)
+        repairs = bug is not None and self.base.helps(ticket.number, bug, tickets)
         return [
             n
             for n, t in tickets.items()
@@ -379,6 +381,8 @@ class Loop:
             and t.kind is not Kind.EPIC
             and n != ticket.number
             and set(t.files) & set(ticket.files)
+            and ticket.number not in waits_for(tickets, n)
+            and not (repairs and bug is not None and not self.base.helps(n, bug, tickets))
         ]
 
     def situation(self, ticket: Ticket, tickets: Mapping[int, Ticket]) -> Situation:
