@@ -81,12 +81,16 @@ All of them accept `--json`. The board is one file under `~/.local/share/afk/`, 
 afk run
 ```
 
-It gives every ticket its next step until you stop it. Each ticket has a checkout of its own under `~/.afk/work/`; your own checkout is not touched. Only afk commits, pushes and merges, never with force. If afk or the machine stops in the middle, the next `afk run` ends what is left over and repeats the open steps.
+It gives every ticket its next step until you stop it. Each ticket has a checkout of its own under `~/.afk/work/`; your own checkout is not touched. Only afk commits, pushes and merges, never with force. If afk dies in the middle, its agents go on, and the next `afk run` takes them over. After `afk stop` or when the machine went down, it repeats the open steps.
+
+`afk restart` takes in new code of afk within seconds; the running agents go on. Checks and tries by QA start again. If the new code does not even start, the old loop goes on.
+
+When the checks of the base branch itself fail, afk makes a bug ticket for it with the highest priority, and nothing else is merged until it is repaired. Drop that ticket to go on anyway.
 
 | Command | What it does |
 |---|---|
 | `afk watch` | What afk would do now, and with which agent. Starts nothing |
-| `afk run`, `stop`, `pause`, `resume` | The loop. `pause` lets running agents finish |
+| `afk run`, `stop`, `restart`, `pause`, `resume` | The loop. `pause` lets running agents finish |
 | `afk run --only-proofs` | Lets the analyst add missing proofs to tickets that are ready otherwise, for example after an import. Their words stay, nothing is built or pushed |
 | `afk status`, `afk why SHOP-1` | Where each ticket is, and why |
 | `afk report` | The news since the last session |
