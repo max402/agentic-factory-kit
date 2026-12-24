@@ -14,7 +14,7 @@ from typing import Any
 from afk.board.store import Board, Mirror
 from afk.forge.app import Call
 from afk.forge.github import GithubError, Issue, read_issues
-from afk.forge.sync import MirrorPlan, face_hash, mark, plan_mirror, seen
+from afk.forge.sync import MirrorPlan, catch_up, face_hash, mark, plan_mirror, seen
 
 MOST = 40  # writes at once; GitHub slows down whoever writes more than 80 in a minute
 EVERY = 300.0  # seconds
@@ -84,6 +84,7 @@ class Copies:
     key: str
     say: Callable[[str], None] = print
     clock: Callable[[], float] = time.monotonic
+    copy: bool = True  # False: only looks what others did with the issues
     _next: float = 0
     _reading: Future[Sequence[Issue]] | None = None
     _sending: Future[None] | None = None
@@ -104,7 +105,10 @@ class Copies:
             if self._reading.done():
                 read, self._reading = self._reading, None
                 if not self._complain(read):
-                    self._send(read.result())
+                    for number, what in catch_up(self.board, read.result()).items():
+                        self.say(f"{self.key}-{number}: {what}")
+                    if self.copy:
+                        self._send(read.result())
         elif self.clock() >= self._next:
             self._next = self.clock() + EVERY
             self._reading = self._pool.submit(read_issues, self.repo, asks_as(self.call))
@@ -123,5 +127,5 @@ class Copies:
     def _complain(self, future: Future[Any]) -> bool:
         error = future.exception()
         if error:
-            self.say(f"tickets are not copied to GitHub now: {error}")
+            self.say(f"the issues on GitHub are not looked at now: {error}")
         return bool(error)

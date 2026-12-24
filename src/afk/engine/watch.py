@@ -11,8 +11,6 @@ from afk.domain.tickets import Kind
 from afk.engine.crew import Crew
 from afk.engine.loop import WORDS, Loop
 
-ELSEWHERE = {State.CHECKING, State.REVIEWING, State.REPAIRING, State.MERGING, State.VERIFYING}
-
 
 @dataclass
 class Forecast:
@@ -27,8 +25,6 @@ def forecast(loop: Loop, crew: Crew) -> Forecast:
     taken: dict[str, int] = {}  # file -> the ticket that would change it first
     for number, step in found.items():
         ticket = tickets[number]
-        if ticket.state in ELSEWHERE and not loop.board.history(number):
-            continue
         if step.action is Action.BUILD:
             if before := next((taken[f] for f in ticket.files if f in taken), None):
                 out.waits.append((number, f"changes the same files as {loop.name(before)}"))
@@ -54,7 +50,7 @@ def forecast(loop: Loop, crew: Crew) -> Forecast:
         done = ticket.state in FINISHED | {State.PARKED} or ticket.kind is Kind.EPIC
         if done or number in told:
             continue
-        if ticket.state in ELSEWHERE and not loop.board.history(number):
+        if loop.is_elsewhere(ticket):
             out.elsewhere.append((number, f"{ticket.state}, and afk did not begin it"))
         else:
             out.waits.append((number, loop.why(number)))

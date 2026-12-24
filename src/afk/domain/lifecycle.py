@@ -20,6 +20,10 @@ class State(StrEnum):
     DUPLICATE = "duplicate"
 
 
+# Without an event of afk's own these belong to somebody else: a pull request was there before.
+ELSEWHERE = {State.CHECKING, State.REVIEWING, State.REPAIRING, State.MERGING, State.VERIFYING}
+
+
 class Role(StrEnum):
     ANALYST = "analyst"
     ARCHITECT = "architect"

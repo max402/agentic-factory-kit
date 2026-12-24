@@ -38,7 +38,7 @@ from afk.domain.history import (
     add_up,
 )
 from afk.domain.lanes import lane_for_change
-from afk.domain.lifecycle import FINISHED, Role, State, after_work
+from afk.domain.lifecycle import ELSEWHERE, FINISHED, Role, State, after_work
 from afk.domain.planner import (
     CANNOT_UNDO,
     Action,
@@ -130,7 +130,7 @@ class Starter(Protocol):
 class Forge(Protocol):
     """Where pull requests are. Without one, afk merges in git alone."""
 
-    def publish(self, branch: str, name: str, ticket: Ticket) -> int: ...
+    def publish(self, branch: str, name: str, ticket: Ticket, issue: int | None) -> int: ...
     def tell(self, number: int, words: Sequence[Word]) -> None: ...
     def ci(self, commit: str) -> tuple[Ci, str]: ...
     def merge(self, number: int, commit: str, title: str) -> str: ...
@@ -181,6 +181,7 @@ class Loop:
     _stale: set[int] = field(default_factory=set)  # asked about before the base branch moved
     _merged_at: dict[str, float] = field(default_factory=dict)
     _checked: dict[str, Checked] = field(default_factory=dict)  # by commit, while CI runs
+    _issues: dict[int, int] = field(default_factory=dict)  # ticket -> its issue on GitHub
     _said: dict[int, str] = field(default_factory=dict)
     _base_look: Future[tuple[BaseCi, bool]] | None = None
     _look_after: float = 0.0
@@ -240,6 +241,7 @@ class Loop:
     def round(self, *, start: bool = True) -> bool:
         """Takes in what has ended and starts what can start. False: nothing happened."""
         self.aside()
+        self._issues = {n: m.issue for n, m in self.board.mirrors().items()}
         ended = [n for n, future in self.running.items() if future.done()]
         for number in ended:
             future = self.running.pop(number)
@@ -272,7 +274,7 @@ class Loop:
         for number, ticket in tickets.items():
             if ticket.state in FINISHED | {State.PARKED} or ticket.kind is Kind.EPIC:
                 continue
-            if ticket.waiting:
+            if ticket.waiting or self.is_elsewhere(ticket):
                 continue
             if number in self.running or (number in steps and steps[number].not_before > now):
                 continue
@@ -287,6 +289,10 @@ class Loop:
             )
         )
         return found
+
+    def is_elsewhere(self, ticket: Ticket) -> bool:
+        """Others have it in work, so afk leaves it alone."""
+        return ticket.state in ELSEWHERE and not self.board.history(ticket.number)
 
     def starts(self, ticket: Ticket, step: Step, tickets: Mapping[int, Ticket]) -> bool:
         if self.only_proofs:  # what it waits for does not change how it is proven
@@ -438,6 +444,8 @@ class Loop:
         ticket, step = tickets[number], self.board.steps().get(number)
         if ticket.waiting:
             return f"waits: {ticket.waiting}"
+        if self.is_elsewhere(ticket):
+            return "others have it in work, so afk leaves it alone"
         if step and step.logs:
             return f"{WORDS.get(Action(step.action), step.action)} is running"
         if step and step.not_before > self.clock():
@@ -866,7 +874,7 @@ class Loop:
                     own = self.check(self.project.checks, self.project.check_minutes, path, logs)
         if not self.forge:
             return own
-        number = self.forge.publish(self.work.branch(ticket.number), self._title(ticket), ticket)
+        number = self._publish(self.forge, ticket)
         if own.ci not in {Ci.GREEN, Ci.NONE}:
             return own
         self._checked[commit] = own
@@ -881,13 +889,17 @@ class Loop:
         both = "\n".join(x for x in (own.output, said) if x)
         return Checked(own.ci if ci is Ci.NONE else ci, both)
 
+    def _publish(self, forge: Forge, ticket: Ticket) -> int:
+        """The number of its pull request, which closes the ticket's issue when it is merged."""
+        branch, issue = self.work.branch(ticket.number), self._issues.get(ticket.number)
+        return forge.publish(branch, self._title(ticket), ticket, issue)
+
     def _title(self, ticket: Ticket) -> str:
         return f"{self.name(ticket.number)}: {ticket.title}"
 
     def _tell(self, ticket: Ticket, words: Sequence[Word]) -> None:
         if self.forge and words:
-            branch = self.work.branch(ticket.number)
-            self.forge.tell(self.forge.publish(branch, self._title(ticket), ticket), words)
+            self.forge.tell(self._publish(self.forge, ticket), words)
 
     def _words(self, events: Sequence[Entry], commit: str) -> list[Word]:
         """All reviews so far, and one for `commit` if only the base branch came in after them."""
@@ -1414,7 +1426,7 @@ class Loop:
         n, title = ticket.number, self._title(ticket)
         if not self.forge:
             return self.work.merge(n, title)
-        number = self.forge.publish(self.work.branch(n), title, ticket)
+        number = self._publish(self.forge, ticket)
         if not self.work.merged(n):
             self.forge.tell(number, words)
         with self.work.alone:  # GitHub would merge two at once that nobody has tried together

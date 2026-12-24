@@ -41,12 +41,13 @@ class Pulls:
 
     # ------------------------------------------------------------------------ the request
 
-    def publish(self, branch: str, name: str, ticket: Ticket) -> int:
+    def publish(self, branch: str, name: str, ticket: Ticket, issue: int | None = None) -> int:
         """Its pull request, opened now if there is none."""
         if found := self._find(branch):
             return int(found["number"])
         shown = _held_back(face(ticket, ()), name)
-        body = {"title": shown.title, "body": shown.body, "head": branch, "base": self.base}
+        text = f"{shown.body}\n\nCloses #{issue}" if issue else shown.body
+        body = {"title": shown.title, "body": text, "head": branch, "base": self.base}
         try:
             return int(self.writer("POST", self._at("/pulls"), body)["number"])
         except RefusedError:

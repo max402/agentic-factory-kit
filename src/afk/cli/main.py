@@ -261,6 +261,7 @@ def _import_words(desk: Desk, r: ImportReport) -> str:
     ]
     for title, part in [
         ("Updated", {n: ", ".join(names) for n, names in r.updated.items()}),
+        ("Taken over from GitHub", r.taken),
         ("Changed on both sides, the board was kept", r.conflicts),
         ("Did not fit into a field", {n: "; ".join(notes) for n, notes in r.notes.items()}),
         ("Not ready to start", {n: _grouped(why) for n, why in r.not_ready.items()}),

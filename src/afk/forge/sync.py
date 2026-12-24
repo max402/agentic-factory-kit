@@ -15,6 +15,7 @@ from afk.forge.text import MANAGED_LABELS, Face, face, parse, private_parts
 
 WHO = "import"
 _WAITING = {"needs-owner": "for the owner", "needs-detail": "for more detail from the owner"}
+_MARK = re.compile(r"\n*<!-- afk:(\S+)-(\d+) ([0-9a-f]{64}) -->\s*$")
 _CLOSED = {"NOT_PLANNED": State.CANCELLED, "DUPLICATE": State.DUPLICATE}
 
 
@@ -27,6 +28,7 @@ class ImportReport:
     kept: list[int] = field(default_factory=list)  # changed on the board, so left alone
     # Kept as they are although GitHub says something else as well.
     conflicts: dict[int, str] = field(default_factory=dict)
+    taken: dict[int, str] = field(default_factory=dict)  # what others did with an issue
     notes: dict[int, list[str]] = field(default_factory=dict)
     not_ready: dict[int, list[str]] = field(default_factory=dict)
     states: dict[str, int] = field(default_factory=dict)
@@ -37,16 +39,20 @@ def import_issues(board: Board, issues: Sequence[Issue], levels: Mapping[str, in
     report = ImportReport()
     with board.write():
         ours = {m.issue: m for m in board.mirrors().values()}
+        marked = {i.number for i in issues if _MARK.search(i.body)}  # afk's own copies
         own = {n for n in board.changed_by_others(WHO) if not only_got_proofs(board.events(n))}
         numbers = {issue: mirror.ticket for issue, mirror in ours.items()}
         for issue in sorted(issues, key=lambda i: i.number):
-            if issue.number not in numbers:
+            if issue.number not in numbers and issue.number not in marked:
                 numbers[issue.number] = _add(board, issue, levels, report)
+        own |= {numbers[i] for i in marked if i in numbers}
+        issues = [i for i in issues if i.number in numbers]
+        report.taken = catch_up(board, [i for i in issues if numbers[i.number] in own])
         for issue in issues:
             number = numbers[issue.number]
             if number in own:
                 report.kept.append(number)
-                if ours[issue.number].seen != seen(issue):
+                if issue.open and ours[issue.number].seen != seen(issue):
                     report.conflicts[number] = "the issue has changed on GitHub as well"
             else:
                 _update(board, number, issue, levels, report)
@@ -57,6 +63,43 @@ def import_issues(board: Board, issues: Sequence[Issue], levels: Mapping[str, in
             if ticket.state is State.SHAPING and ticket.kind is not Kind.EPIC:
                 report.not_ready[ticket.number] = why_not_ready(ticket)
     return report
+
+
+def catch_up(board: Board, issues: Sequence[Issue]) -> dict[int, str]:
+    """Takes over what others did with the issues of known tickets, and nothing else of them.
+
+    Otherwise afk would build what is done, or what somebody has in work.
+    """
+    done: dict[int, str] = {}
+    by_number = {i.number: i for i in issues}
+    with board.write():
+        tickets = board.tickets()
+        for number, mirror in board.mirrors().items():
+            issue, ticket = by_number.get(mirror.issue), tickets[number]
+            if issue is None or ticket.state in FINISHED:
+                continue
+            state = _taken(issue, ticket, begun=bool(board.history(number)))
+            if state is not ticket.state:
+                done[number] = f"issue {issue.number} on GitHub: {ticket.state} is now {state}"
+                board.place(replace(ticket, state=state), WHO, done[number])
+    return done
+
+
+def _taken(issue: Issue, ticket: Ticket, *, begun: bool) -> State:
+    if not issue.open:
+        if not begun:
+            return _CLOSED.get(issue.reason, State.DONE)
+        # A merge of afk closes the issue as well, before the ticket is done.
+        ours = ticket.state in {State.MERGING, State.VERIFYING}
+        return ticket.state if ours else State.PARKED
+    if begun or ticket.kind is Kind.EPIC:
+        return ticket.state
+    has_pull = "OPEN" in {state for _, state in issue.pulls}
+    if has_pull and ticket.state in {State.IDEA, State.SHAPING, State.READY}:
+        return State.CHECKING
+    if ticket.state is State.CHECKING and not has_pull:  # it was given up, or merged
+        return _state(issue, ticket)
+    return ticket.state
 
 
 def only_got_proofs(events: Sequence[Entry]) -> bool:
@@ -222,9 +265,6 @@ class MirrorPlan:
     edited: list[int] = field(default_factory=list)  # tickets whose issue was changed on GitHub
     unknown: list[int] = field(default_factory=list)  # open issues that no ticket belongs to
     known: list[Mirror] = field(default_factory=list)  # afk wrote it and has not noted it yet
-
-
-_MARK = re.compile(r"\n*<!-- afk:(\S+)-(\d+) ([0-9a-f]{64}) -->\s*$")
 
 
 def mark(key: str, ticket: int, shown: Face) -> str:

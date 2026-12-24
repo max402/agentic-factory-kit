@@ -33,9 +33,9 @@ from afk.engine.watch import forecast, forecast_words
 from afk.engine.wiki import pages, problems
 from afk.forge.app import SignedIn, ci_passed
 from afk.forge.github import ask_gh, read_issues, repo_of
-from afk.forge.issues import Copies, copy_now
+from afk.forge.issues import Copies, asks_as, copy_now
 from afk.forge.pulls import Pulls
-from afk.forge.sync import MirrorPlan, import_issues
+from afk.forge.sync import MirrorPlan, catch_up, import_issues
 from afk.machine.login import AtLogin
 from afk.providers.catalog import STEERING, tool_of
 from afk.providers.tool import talk
@@ -139,11 +139,15 @@ def _run(desk: Desk) -> int:
         if repo_of(loop.work.main) != desk.project.repo:
             raise ConfigError(f"the origin of this checkout is not {desk.project.repo}")
         loop.place = replace(loop.place, public=loop.forge.is_public())
-        if desk.project.copy_tickets:
-            writer, repo = loop.forge.writer, desk.project.repo
-            loop.aside = Copies(desk.board, writer, repo, desk.project.key, loop.say)
         if why := why_not(Act.PUSH_BRANCH, loop.place):
             raise ConfigError(f"{why}. If afk may work there, set policy.public_ok to true")
+        writer, project = loop.forge.writer, desk.project
+        issues = read_issues(project.repo, asks_as(writer))
+        for number, what in catch_up(desk.board, issues).items():
+            loop.say(f"{desk.name(number)}: {what}")
+        loop.aside = Copies(
+            desk.board, writer, project.repo, project.key, loop.say, copy=project.copy_tickets
+        )
     elif not loop.work.is_practice():
         raise ConfigError(
             "afk has no way to GitHub: set project.repo, and the two apps under [github]"
