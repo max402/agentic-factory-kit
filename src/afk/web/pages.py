@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Sequence
 from datetime import datetime
+from itertools import zip_longest
 from urllib.parse import urlencode
 
 from afk.board.store import Decision, Entry
@@ -190,7 +191,7 @@ def today(around: Around, t: Today) -> list[Part]:
         _told("Not going smoothly", r.trouble, around),
         _told("Not proven after the merge", r.unproven, around),
         _told("Put aside", r.parked, around),
-        _told("Finished", [(n, title, "") for n, title in r.finished], around),
+        _told("Finished", [(n, title, _try(r.try_it.get(n))) for n, title in r.finished], around),
         _told("Found by afk on the way", [(n, title, "") for n, title in r.found], around),
         _told(
             "Split, because one ticket was too big",
@@ -205,11 +206,16 @@ def today(around: Around, t: Today) -> list[Part]:
     ]
     quiet = not any(wide)
     return [
-        el("p", f"{datetime.fromtimestamp(now).astimezone():%A %-d %B}. Since your last talk",
-           class_="quiet"),
+        el("p", f"{datetime.fromtimestamp(now).astimezone():%A %-d %B}. Since your last talk"
+           + (f" {words.when(seconds(t.talk.at), now)}" if t.talk else ""), class_="quiet"),
         el("h1", _headline(t)),
+        el("p", t.talk.state, class_="big") if t.talk and t.talk.state else None,
         _columns([el("p", "There is nothing new to tell.")] if quiet else wide, narrow),
     ]  # fmt: skip
+
+
+def _try(how: str | None) -> str:
+    return f"Try it: {how}" if how else ""
 
 
 def _headline(t: Today) -> str:
@@ -248,6 +254,7 @@ def _waits(waiting: Sequence[Decision]) -> Html | None:
         el(
             "div",
             el("a", f"{d.number}. {d.question}", href=f"/decision/{d.number}", class_="big"),
+            el("p", f"Gone for good: {d.lost}") if d.lost else None,
             el("p", "Tell the coordinator ", _answers(d), "."),
         )
         for d in waiting
@@ -346,8 +353,9 @@ def decision(around: Around, s: DecisionScreen) -> list[Part]:
             el("b", option),
             " ",
             el("span", "chosen", class_="chip") if option == d.chosen else None,
+            el("p", effect, class_="quiet") if effect else None,
         )
-        for option in d.options
+        for option, effect in zip_longest(d.options, d.effects[: len(d.options)], fillvalue="")
     ]
     wide = [
         el("p", el("span", f"{d.number}. {status}", class_="asks chip" if waits else "chip")),
@@ -356,6 +364,8 @@ def decision(around: Around, s: DecisionScreen) -> list[Part]:
         if d.chosen
         else None,
         _section("The options", el("ul", *options, class_="list")) if options else None,
+        _section("Gone for good with a yes", el("p", d.lost)) if d.lost else None,
+        _section("What the agent advises", el("p", d.advice)) if d.advice else None,
         _section(why, _text(d.why, around)) if d.why else None,
         _section("What you said", el("p", d.words)) if d.words else None,
     ]

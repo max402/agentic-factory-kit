@@ -13,12 +13,17 @@ _RULES = """Rules:
 _UNDO = """`can_be_undone` says whether the change can be taken back after the merge.
 "no" for lost or rewritten data, a release, something made public, a message sent, money spent,
 changed access.
-"unsure" when you cannot tell."""
+"unsure" when you cannot tell.
+Unless it is "yes", also fill `waits`, for the owner who has to allow it and has not seen the code:
+`lost` (what would be gone or changed for good), `if_yes`, `if_no`, and `advice` (yes or no, and
+why). Everyday words, one sentence each."""
 
 WRITE_ANSWER = """End your answer with this JSON object:
 {"summary": "one or two sentences on what changed", "can_be_undone": "yes" | "no" | "unsure",
- "lesson": ""}
+ "waits": {"lost": "", "if_yes": "", "if_no": "", "advice": ""}, "try_it": "", "lesson": ""}
 
+`try_it` says in one sentence how a user sees what is new: what to open, type or press. Leave it
+empty if there is nothing to see.
 `lesson` is usually empty. Fill it only with something that cost you time, that the code and its
 documents do not say, and that will help the next one who works here: one sentence."""
 
@@ -26,7 +31,8 @@ REVIEW_ANSWER = """End your answer with this JSON object, with every criterion e
 {"criteria": [{"id": "AC1", "status": "pass" | "fail" | "unclear", "evidence": "file:line, test"}],
  "findings": [{"cause": "C1", "state": "open", "blocking": true, "where": "file:line",
                "text": "what goes wrong, and with which input"}],
- "ticket_unclear": "", "can_be_undone": "yes" | "no" | "unsure", "lesson": ""}
+ "ticket_unclear": "", "can_be_undone": "yes" | "no" | "unsure",
+ "waits": {"lost": "", "if_yes": "", "if_no": "", "advice": ""}, "lesson": ""}
 
 `lesson` is usually empty. Fill it only with a mistake that others here will make again, and how to
 avoid it: one sentence."""

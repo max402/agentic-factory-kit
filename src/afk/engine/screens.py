@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
-from afk.board.store import DECISION, HISTORY, Board, BoardError, Decision, Entry
+from afk.board.store import DECISION, HISTORY, Board, BoardError, Decision, Entry, Talk
 from afk.domain.lifecycle import FINISHED, Role, State
 from afk.domain.milestones import milestones
 from afk.domain.staffing import Candidate
@@ -57,6 +57,7 @@ class Today:
     working: list[Work]
     changed: list[Changed]
     expected_before: Mapping[int, float | None]  # the milestones' dates as of yesterday
+    talk: Talk | None  # the last one
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,7 @@ def today(board: Board, around: Around) -> Today:
         working(board, around),
         [c for n, c in changes(board).items() if n in news],
         {m.number: m.expected for m in milestones(tickets, done_at, around.now - DAY)},
+        next(reversed(board.talks()), None),
     )
 
 

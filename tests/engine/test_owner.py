@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -8,7 +9,8 @@ from afk.domain.history import Reviewed, Worked
 from afk.domain.lifecycle import State
 from afk.domain.review import Verdict
 from afk.domain.tickets import Kind, Ticket
-from afk.engine import owner
+from afk.engine import answers, owner
+from afk.engine.cost import RAN
 from afk.engine.crew import Task
 from afk.engine.report import MARK, collect, words
 from tests.engine.test_loop import Outside, board, luck_of, run, ticket
@@ -123,3 +125,32 @@ def test_the_report_tells_how_far_a_milestone_is(board: Board) -> None:
     text = words(collect(board, 0), name)
     assert "SHOP-1  Offline: 0 of 2 done, no date yet" in text
     assert "0 finished, 1 sent back" in text
+
+
+def test_a_doubt_tells_the_owner_what_a_yes_would_lose(board: Board) -> None:
+    told = {"lost": "All old orders.", "if_yes": "They go.", "if_no": "They stay.", "advice": "No."}
+    said = answers.for_the_owner(json.dumps({"can_be_undone": "no", "waits": told, "try_it": " "}))
+    assert said == {"waits": told}
+    assert answers.for_the_owner(json.dumps({"can_be_undone": "yes", "waits": told})) == {}
+    assert answers.for_the_owner("no JSON") == {}
+    asked = Decision(
+        "Merge?", "", "it cannot be undone", None, ("merge it", "send it back"), "", "waiting",
+        effects=("They go.", "They stay."), lost="All old orders.", advice="No.",
+    )  # fmt: skip
+    board.put_decision(asked)
+    text = words(collect(board, 0), str)
+    for part in ("merge it (They go.)", "Gone for good: All old orders.", "advice: No."):
+        assert part in text
+
+
+def test_a_finished_ticket_says_how_to_try_it(board: Board) -> None:
+    number = board.add(Ticket(0, "Sort", state=State.VERIFYING), "me")
+    board.note(number, "a", RAN, "", {"try_it": "Press Sort."})
+    board.move(number, State.DONE, "afk")
+    assert "Sort. Try it: Press Sort." in words(collect(board, 0), str)
+
+
+def test_a_talk_is_remembered(board: Board) -> None:
+    board.put_talk(4, 12.5, " All is well. ")
+    (talk,) = board.talks()
+    assert (talk.minutes, talk.state) == (12.5, "All is well.")

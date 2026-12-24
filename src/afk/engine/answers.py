@@ -57,6 +57,9 @@ class Choice:
     parts: tuple["Part", ...] = ()  # more than one ticket takes its place
 
 
+MOST_WORDS = 400  # characters of one sentence for the owner
+
+
 def last_object(text: str) -> dict[str, Any]:
     """The last JSON object in a text that may have words and other braces around it."""
     decoder, found, at = json.JSONDecoder(), None, 0
@@ -277,6 +280,23 @@ def read_proofs(text: str, criteria: Sequence[Criterion]) -> tuple[Criterion, ..
     if set(found) != set(asked):
         raise BadAnswerError(f"needs exactly one proof for each of {', '.join(asked)}")
     return tuple(replace(c, proof=c.proof or found[c.id]) for c in criteria)
+
+
+def for_the_owner(text: str) -> dict[str, object]:
+    """What an agent of any role says beside its own work. Nothing of it is needed to go on."""
+    try:
+        data = last_object(text)
+    except BadAnswerError:
+        return {}
+    out: dict[str, object] = {}
+    if isinstance(tried := data.get("try_it"), str) and tried.strip():
+        out["try_it"] = tried.strip()[:MOST_WORDS]
+    waits = data.get("waits")
+    if isinstance(waits, dict) and _undo(data) is not Undo.YES:
+        names = ("lost", "if_yes", "if_no", "advice")
+        said = {n: str(waits[n]).strip()[:MOST_WORDS] for n in names if waits.get(n)}
+        out |= {"waits": said} if said else {}
+    return out
 
 
 def _undo(data: Mapping[str, Any]) -> Undo:

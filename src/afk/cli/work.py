@@ -256,7 +256,9 @@ def _login(desk: Desk) -> None:
 def _report(desk: Desk) -> None:
     board = desk.board
     if desk.args.told is not None:
-        board.set_mark(MARK, desk.args.told)
+        with board.write():
+            board.set_mark(MARK, desk.args.told)
+            board.put_talk(desk.args.told, desk.args.minutes, desk.args.state)
         desk.say({"told": desk.args.told}, "the next report starts after this one")
         return
     found = collect(board, 0 if desk.args.since == "start" else board.mark(MARK))
@@ -364,6 +366,10 @@ def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # 
     report = command(into, "report", _report, "the news since the last session")
     report.add_argument("--since", choices=["last", "start"], default="last")
     report.add_argument("--told", type=int, metavar="N", help="the owner knows all up to here")
+    report.add_argument("--minutes", type=float, help="with --told: how long the talk took")
+    report.add_argument(
+        "--state", default="", help="with --told: how the product is doing, in a plain sentence"
+    )
     cost = command(into, "cost", _cost, "the tokens used, by kind of work, agent and ticket")
     cost.add_argument("--days", type=float, help="only the last days (default: everything)")
     decisions = command(into, "decisions", _decisions, "all decisions, or those with a text")

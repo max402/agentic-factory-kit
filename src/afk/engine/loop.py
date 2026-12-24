@@ -39,7 +39,15 @@ from afk.domain.history import (
 )
 from afk.domain.lanes import lane_for_change
 from afk.domain.lifecycle import FINISHED, Role, State, after_work
-from afk.domain.planner import Action, Situation, Step, Waiting, next_step, senior_available
+from afk.domain.planner import (
+    CANNOT_UNDO,
+    Action,
+    Situation,
+    Step,
+    Waiting,
+    next_step,
+    senior_available,
+)
 from afk.domain.priority import open_blockers, queue_key, settle_priorities, waits_for
 from afk.domain.proofs import lacks_only_proofs, proof_problems, required_profiles
 from afk.domain.review import (
@@ -658,9 +666,13 @@ class Loop:
                 return
             if old.commit != commit or old.question != step.reason:
                 self.board.put_decision(replace(old, state="changed", why="asked again"))
+        doubt = CANNOT_UNDO in step.reason
+        more = _last_waits(self.board.events(ticket.number)) if doubt else {}
         question = Decision(
             step.reason, "", "only the owner can decide this", ticket.number,
             ("merge it", "send it back"), "", "waiting", commit,
+            effects=(more.get("if_yes", ""), more.get("if_no", "")),
+            lost=more.get("lost", ""), advice=more.get("advice", ""),
         )  # fmt: skip
         number = self.board.put_decision(question)
         self.say(f"{self.name(ticket.number)}: decision {number} waits for you: {step.reason}")
@@ -699,7 +711,9 @@ class Loop:
         self._spent.pop(str(done.logs), None)
         propose(self.board, number, done.agent.name, done.reply.text)
         detail = used(role, done)
-        said = {"undo": undo.value} if undo else {}
+        said = answers.for_the_owner(done.reply.text)
+        if undo:
+            said["undo"] = undo.value
         self.board.note(number, done.agent.name, RAN, "", detail | said)
 
     def _write(self, ticket: Ticket, step: Step, s: Situation, logs: Path, tries: int) -> Work:
@@ -1455,6 +1469,12 @@ def _answers_before(events: Sequence[Entry]) -> list[str]:
     return _texts(
         next((e.detail["answers"] for e in reversed(events) if "answers" in e.detail), [])
     )
+
+
+def _last_waits(events: Sequence[Entry]) -> dict[str, str]:
+    """What the newest agent with a doubt has told the owner."""
+    found = next((e.detail["waits"] for e in reversed(events) if e.detail.get("waits")), {})
+    return {str(k): str(v) for k, v in found.items()} if isinstance(found, dict) else {}
 
 
 def _last_reviewed(events: Sequence[Entry]) -> str:

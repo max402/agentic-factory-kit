@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import zip_longest
 
 from afk.board.history import event_from_data
 from afk.board.store import DECISION, HISTORY, Board, Decision, Entry
@@ -28,6 +29,7 @@ class Report:
     decided: list[Decision]  # those that matter
     small: int  # how many more there are
     finished: list[tuple[int, str]]
+    try_it: dict[int, str]  # how a user sees what a finished ticket has brought
     parked: list[tuple[int, str, str]]
     trouble: list[tuple[int, str, str]]
     unproven: list[tuple[int, str, str]]
@@ -66,13 +68,19 @@ def collect(board: Board, after: int, now: float | None = None) -> Report:
     for e in news:
         if e.what in {RAN, WASTED}:
             used.add(e.detail)
+    ended = [n for n, (state, _) in moved.items() if state == State.DONE]
     made = [d for d in news_of_decisions(board, after) if d.state == "accepted"]
     told = [d for d in made if d.matters][-MOST_DECISIONS:]
     return Report(
         [d for d in decisions if d.state == "waiting"],
         told,
         len(made) - len(told),
-        [(n, tickets[n].title) for n, (state, _) in moved.items() if state == State.DONE],
+        [(n, tickets[n].title) for n in ended],
+        {
+            e.ticket: str(e.detail["try_it"])
+            for e in board.noted(RAN)
+            if e.ticket in ended and e.detail.get("try_it")
+        },
         [
             (n, tickets[n].title, why)
             for n, (state, why) in moved.items()
@@ -133,7 +141,13 @@ def words(r: Report, name: Callable[[int], str]) -> str:
             "Decided by afk, say so if you want something else",
             [decision_line(d, name) for d in r.decided],
         ),
-        ("Finished", [f"{name(n)}  {title}" for n, title in r.finished]),
+        (
+            "Finished",
+            [
+                f"{name(n)}  {title}" + (f". Try it: {r.try_it[n]}" if n in r.try_it else "")
+                for n, title in r.finished
+            ],
+        ),
         (
             "Not proven after the merge",
             [f"{name(n)}  {t}: {why[:300]}" for n, t, why in r.unproven],
@@ -193,7 +207,14 @@ def decision_line(d: Decision, name: Callable[[int], str]) -> str:
     if d.why and d.state != "waiting":
         parts.append(f"Why: {d.why}")
     if d.options:
-        parts.append(f"Options: {'; '.join(d.options)}")
+        options = [
+            f"{o} ({e})" if e else o for o, e in zip_longest(d.options, d.effects, fillvalue="")
+        ]
+        parts.append(f"Options: {'; '.join(options)}")
+    if d.lost:
+        parts.append(f"Gone for good: {d.lost}")
+    if d.advice:
+        parts.append(f"The agent's advice: {d.advice}")
     if d.undo:
         parts.append(f"To undo it: {d.undo}")
     return f"{d.number}  " + " | ".join(parts)

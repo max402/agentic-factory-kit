@@ -1,9 +1,9 @@
-"""The dashboard in the browser, read-only: `python -m afk.cli.dashboard`."""
+"""The dashboard in the browser, read-only: `afk dashboard`."""
 
 import argparse
 import secrets
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,14 +52,16 @@ def site_of(args: argparse.Namespace, secret: str = "") -> Site:
     return Site(look, path, secret)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser("afk dashboard", description=__doc__)
-    parser.add_argument("--project", type=Path, default=Path(), help="a folder in the project")
+def add(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = commands.add_parser("dashboard", help="show the board in the browser, read-only")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument(
         "--home-network", action="store_true", help="also for other devices, with a secret link"
     )
-    args = parser.parse_args(argv)
+    parser.set_defaults(alone=show)
+
+
+def show(args: argparse.Namespace) -> int:
     try:
         secret = secret_in(state_folder() / "dashboard.key") if args.home_network else ""
         server = Server(("" if secret else "127.0.0.1", args.port), site_of(args, secret))
@@ -83,7 +85,3 @@ def secret_in(file: Path) -> str:
         file.touch(mode=0o600)
         file.write_text(secrets.token_urlsafe(24), encoding="utf-8")
     return file.read_text(encoding="utf-8").strip()
-
-
-if __name__ == "__main__":
-    sys.exit(main())

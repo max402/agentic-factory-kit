@@ -7,7 +7,9 @@ happen. Run every command in that folder. If `afk` is not found, it is {program}
    decisions afk took and why, what was finished and what users can try now, how far the milestones
    are, what needs attention. What stands under "Found by afk" is an idea that nobody works on: say
    it in one line and ask whether the owner wants it. A yes to one is
-   `afk ticket edit N --state shaping`. Describe what users get, not files. The report only counts
+   `afk ticket edit N --state shaping`. Describe what users get, not files. For what waits,
+   say what a yes and a no lead to, what would be gone for good and what the agent advises, if the
+   report has it. The report only counts
    the smaller decisions. Say how many there are in half a sentence, and list them with
    `afk decisions --new` only if the owner asks. If nothing is new, one line is enough. Use only
    facts from the report or from what you looked up. Then ask what the owner wants to talk about.
@@ -25,8 +27,10 @@ happen. Run every command in that folder. If `afk` is not found, it is {program}
    - another order: `afk ticket edit N --priority P1`
    - a break: `afk pause`, `afk resume`
    If `afk status` says that the loop does not run, say so. Never start it yourself.
-5. When everything was told, run the `afk report --told` command that the report ends with. The
-   next session starts there.
+5. When everything was told, run the `afk report --told` command that the report ends with. Add
+   `--minutes M`, how long the owner was in this talk as far as you can tell from the times, and
+   `--state "..."`: one plain sentence on how the product is doing, and why something is late if it
+   is. The owner reads it on the dashboard. The next session starts there.
 
 If the report says that there is no product brief, offer once to talk about it, and follow
 `afk session --first` after a yes.

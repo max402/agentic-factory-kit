@@ -13,6 +13,7 @@ import pytest
 from afk.board.reading import read_only
 from afk.board.store import Board
 from afk.cli import dashboard
+from afk.cli.main import main
 from afk.config.machine import Machine, parse_machine
 from afk.config.project import parse
 from afk.domain.lifecycle import State
@@ -271,5 +272,5 @@ def test_html_escapes_what_was_not_built_here() -> None:
 
 
 def test_the_command_tells_what_is_wrong(places: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert dashboard.main(["--project", str(places), "--port", "0"]) == 1
+    assert main(["--project", str(places), "dashboard", "--port", "0"]) == 1
     assert "not inside a git checkout" in capsys.readouterr().err

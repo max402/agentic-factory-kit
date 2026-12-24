@@ -234,7 +234,7 @@ def test_one_backup_a_day_that_can_be_opened(tmp_path: Path) -> None:
                 new(board)
     kept = sorted(backups.iterdir())
     assert len(kept) == 30
-    assert kept[-1].name == "2026-02-09-v4.db"
+    assert kept[-1].name == "2026-02-09-v5.db"
     with Board.open(kept[-1]) as board:
         assert len(board.tickets()) == 78
 

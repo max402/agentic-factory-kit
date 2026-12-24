@@ -106,6 +106,18 @@ MIGRATIONS = [
         text TEXT NOT NULL
     ) STRICT;
     """,
+    """
+    ALTER TABLE decision ADD COLUMN effects TEXT NOT NULL DEFAULT '[]'; -- of each option, JSON
+    ALTER TABLE decision ADD COLUMN lost TEXT NOT NULL DEFAULT '';      -- for good, by a yes
+    ALTER TABLE decision ADD COLUMN advice TEXT NOT NULL DEFAULT '';
+    CREATE TABLE talk (        -- with the owner
+        number INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        told INTEGER NOT NULL, -- the last event that the owner knows
+        minutes REAL,          -- of the owner's time; NULL: nobody said
+        state TEXT NOT NULL    -- how the product is doing, in a plain sentence
+    ) STRICT;
+    """,
 ]
 COLUMNS = (
     "number", "kind", "title", "state", "waiting", "lane", "size", "level", "infrastructure",
@@ -165,6 +177,16 @@ class Decision:
     matters: bool = False  # worth the owner's time; the others are only counted in the report
     number: int = 0
     at: str = ""
+    effects: tuple[str, ...] = ()  # what each option leads to, in the order of the options
+    lost: str = ""  # what a yes would destroy or give away for good
+    advice: str = ""
+
+
+@dataclass(frozen=True)
+class Talk:
+    at: str
+    minutes: float | None
+    state: str
 
 
 @dataclass(frozen=True)
@@ -350,10 +372,15 @@ class Board:
                     **d,
                     "options": tuple(json.loads(d["options"])),
                     "matters": bool(d["matters"]),
+                    "effects": tuple(json.loads(d["effects"])),
                 }
             )
             for d in found
         ]
+
+    def talks(self) -> list[Talk]:
+        rows = self._db.execute("SELECT at, minutes, state FROM talk ORDER BY number")
+        return [Talk(*r) for r in rows]
 
     def brief(self) -> str:
         row = self._db.execute("SELECT text FROM brief ORDER BY number DESC LIMIT 1").fetchone()
@@ -519,7 +546,8 @@ class Board:
             at = decision.at or self._now().isoformat(timespec="seconds")
             new = replace(decision, number=decision.number or last + 1, at=at)
             row = {f.name: getattr(new, f.name) for f in fields(new)}
-            row["options"] = json.dumps(row["options"], ensure_ascii=False)
+            for name in ("options", "effects"):
+                row[name] = json.dumps(row[name], ensure_ascii=False)
             columns = ", ".join(f'"{n}"' for n in row)
             marks = ", ".join("?" * len(row))
             self._db.execute(
@@ -541,6 +569,14 @@ class Board:
         with self.write():
             at = self._now().isoformat(timespec="seconds")
             self._db.execute("INSERT INTO brief (at, who, text) VALUES (?, ?, ?)", (at, who, text))
+
+    def put_talk(self, told: int, minutes: float | None, state: str) -> None:
+        with self.write():
+            at = self._now().isoformat(timespec="seconds")
+            self._db.execute(
+                "INSERT INTO talk (at, told, minutes, state) VALUES (?, ?, ?, ?)",
+                (at, told, minutes, state.strip()),
+            )
 
     def set_mark(self, name: str, value: int) -> None:
         with self.write():
