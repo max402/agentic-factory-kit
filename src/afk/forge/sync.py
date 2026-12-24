@@ -1,0 +1,248 @@
+"""Between the board and GitHub: the import, and what the mirror would send."""
+
+import difflib
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
+
+from afk.board.store import Board, BoardError, Link, Mirror, links_of, why_not_ready
+from afk.domain.lifecycle import FINISHED, State
+from afk.domain.tickets import Detail, Kind, Ticket
+from afk.forge.github import Issue
+from afk.forge.text import MANAGED_LABELS, Face, face, parse, private_parts
+
+WHO = "import"
+_WAITING = {"needs-owner": "for the owner", "needs-detail": "for more detail from the owner"}
+_CLOSED = {"NOT_PLANNED": State.CANCELLED, "DUPLICATE": State.DUPLICATE}
+
+
+@dataclass
+class ImportReport:
+    """Everything by ticket number, unless it says otherwise."""
+
+    new: list[int] = field(default_factory=list)
+    updated: dict[int, list[str]] = field(default_factory=dict)
+    kept: list[int] = field(default_factory=list)  # changed on the board, so left alone
+    # Kept as they are although GitHub says something else as well.
+    conflicts: dict[int, str] = field(default_factory=dict)
+    notes: dict[int, list[str]] = field(default_factory=dict)
+    not_ready: dict[int, list[str]] = field(default_factory=dict)
+    states: dict[str, int] = field(default_factory=dict)
+
+
+def import_issues(board: Board, issues: Sequence[Issue], levels: Mapping[str, int]) -> ImportReport:
+    """Brings the board to where GitHub is. A second run changes nothing."""
+    report = ImportReport()
+    with board.write():
+        ours = {m.issue: m for m in board.mirrors().values()}
+        own = board.changed_by_others(WHO)
+        numbers = {issue: mirror.ticket for issue, mirror in ours.items()}
+        for issue in sorted(issues, key=lambda i: i.number):
+            if issue.number not in numbers:
+                numbers[issue.number] = _add(board, issue, levels, report)
+        for issue in issues:
+            number = numbers[issue.number]
+            if number in own:
+                report.kept.append(number)
+                if ours[issue.number].seen != seen(issue):
+                    report.conflicts[number] = "the issue has changed on GitHub as well"
+            else:
+                _update(board, number, issue, levels, report)
+        _relink(board, [i for i in issues if numbers[i.number] not in own], numbers, report)
+        _agree(board, {numbers[i.number]: i for i in issues if numbers[i.number] not in own})
+        for ticket in board.tickets().values():
+            report.states[ticket.state] = report.states.get(ticket.state, 0) + 1
+            if ticket.state is State.SHAPING and ticket.kind is not Kind.EPIC:
+                report.not_ready[ticket.number] = why_not_ready(ticket)
+    return report
+
+
+def _add(board: Board, issue: Issue, levels: Mapping[str, int], report: ImportReport) -> int:
+    number = board.add(_ticket(issue, levels)[0], WHO, f"GitHub issue {issue.number}")
+    # The history keeps the issue word for word, with everything that did not become a field.
+    original = asdict(issue) | {
+        "labels": sorted(issue.labels),
+        "blocked_by": sorted(issue.blocked_by),
+    }
+    board.note(number, WHO, "original", detail=original)
+    report.new.append(number)
+    return number
+
+
+def _update(
+    board: Board, number: int, issue: Issue, levels: Mapping[str, int], report: ImportReport
+) -> None:
+    old = board.ticket(number)
+    new, notes = _ticket(issue, levels)
+    # A closed issue comes without its text. What the board has of it stays.
+    new = new if issue.open else replace(old, title=new.title, state=new.state, waiting="")
+    links = {name: getattr(old, name) for name in ("blocked_by", "part_of", "discovered_from")}
+    changed = board.place(replace(new, number=number, **links), WHO, f"GitHub issue {issue.number}")
+    if changed and number not in report.new:
+        report.updated[number] = changed
+    if notes:
+        report.notes[number] = notes
+
+
+def _ticket(issue: Issue, levels: Mapping[str, int]) -> tuple[Ticket, list[str]]:
+    """The ticket without its links, and what did not fit."""
+    if not issue.open:
+        return Ticket(0, issue.title, state=_CLOSED.get(issue.reason, State.DONE)), []
+    parsed = parse(issue.body)
+    waiting = ", ".join(why for label, why in _WAITING.items() if label in issue.labels)
+    ticket = Ticket(
+        0,
+        issue.title,
+        Kind.EPIC if "epic" in issue.labels else Kind.FEATURE,
+        waiting=waiting,
+        level=max((levels[x] for x in issue.labels if x in levels), default=None),
+        **parsed.fields,  # type: ignore[arg-type]
+    )
+    from_people = [c for c in issue.comments if c.trusted]
+    if from_people:
+        said = "\n\n".join(f"{c.author}, {c.at[:10]}:\n{c.text}" for c in from_people)
+        ticket = replace(ticket, details=(*ticket.details, Detail("Comments", said)))
+    if others := len(issue.comments) - len(from_people):
+        plural = "comment" if others == 1 else "comments"
+        parsed.notes.append(f"{others} {plural} by bots or strangers only in the history")
+    return replace(ticket, state=_state(issue, ticket)), parsed.notes
+
+
+def _state(issue: Issue, ticket: Ticket) -> State:
+    if "parked" in issue.labels:
+        return State.PARKED
+    pulls = {state for _, state in issue.pulls}
+    if "OPEN" in pulls:
+        return State.CHECKING
+    if "MERGED" in pulls:
+        return State.VERIFYING
+    ready = not ticket.waiting and not why_not_ready(ticket)
+    return State.READY if ready else State.SHAPING
+
+
+def _relink(
+    board: Board, issues: Sequence[Issue], numbers: Mapping[int, int], report: ImportReport
+) -> None:
+    tickets = board.tickets()
+    changed: dict[int, set[str]] = {}
+    new = []
+    # First everything that is gone, so that a link that was turned around is no circle.
+    for issue in (i for i in issues if i.open):
+        number = numbers[issue.number]
+        want = {(Link.BLOCKED_BY, b) for b in issue.blocked_by | parse(issue.body).blocked_by}
+        if issue.parent is not None:
+            want.add((Link.PART_OF, issue.parent))
+        for _, missing in sorted(w for w in want if w[1] not in numbers):
+            report.notes.setdefault(number, []).append(f"issue {missing} is not on the board")
+        known = {(kind, numbers[n]) for kind, n in want if n in numbers}
+        have = set(links_of(tickets[number]))
+        for kind, other in have - known:
+            board.unlink(number, kind, other, WHO)
+            changed.setdefault(number, set()).add(kind.value)
+        new += [(number, kind, other) for kind, other in sorted(known - have)]
+    for number, kind, other in new:
+        try:
+            board.link(number, kind, other, WHO)
+            changed.setdefault(number, set()).add(kind.value)
+        except BoardError as error:
+            report.notes.setdefault(number, []).append(str(error))
+    for number, names in changed.items():
+        if number not in report.new:
+            report.updated[number] = sorted({*report.updated.get(number, []), *names})
+
+
+def _agree(board: Board, issues: Mapping[int, Issue]) -> None:
+    tickets, now = board.tickets(), board.mirrors()
+    names = {n: m.issue for n, m in now.items()} | {n: i.number for n, i in issues.items()}
+    for number, issue in issues.items():
+        mirror = Mirror(
+            number, issue.number, _hash(shown(tickets[number], tickets, names)), seen(issue)
+        )
+        if now.get(number) != mirror:
+            board.agree(mirror)
+
+
+# ---------------------------------------------------------------------------------- the mirror
+
+
+@dataclass(frozen=True)
+class Sending:
+    """One thing the mirror would write."""
+
+    ticket: int
+    issue: int | None  # None: a new one
+    parts: tuple[str, ...]  # title, body, state, labels
+    shown: Face
+    diff: str = ""
+    private: tuple[str, ...] = ()  # why it is held back
+
+
+@dataclass
+class MirrorPlan:
+    send: list[Sending] = field(default_factory=list)
+    edited: list[int] = field(default_factory=list)  # tickets whose issue was changed on GitHub
+    unknown: list[int] = field(default_factory=list)  # open issues that no ticket belongs to
+
+
+def plan_mirror(board: Board, issues: Sequence[Issue]) -> MirrorPlan:
+    """What a sync would do. It writes nothing, neither here nor on GitHub."""
+    plan = MirrorPlan()
+    by_number = {i.number: i for i in issues}
+    tickets, mirrors = board.tickets(), board.mirrors()
+    names = {n: m.issue for n, m in mirrors.items()}
+    for number, ticket in tickets.items():
+        new = shown(ticket, tickets, names)
+        mirror = mirrors.get(number)
+        if mirror is None:
+            # A raw wish is not shown before it is a ticket.
+            if ticket.state is not State.IDEA and ticket.state not in FINISHED:
+                extra = ("labels",) if new.labels else ()
+                plan.send.append(_sending(number, None, ("title", "body", *extra), new, ""))
+            continue
+        issue = by_number.get(mirror.issue)
+        if issue is None or seen(issue) != mirror.seen:
+            plan.edited.append(number)
+        elif _hash(new) != mirror.sent and (parts := _differs(new, issue)):
+            plan.send.append(_sending(number, issue.number, parts, new, issue.body))
+    known = set(names.values())
+    plan.unknown = [i.number for i in issues if i.open and i.number not in known]
+    return plan
+
+
+def _differs(new: Face, issue: Issue) -> tuple[str, ...]:
+    now = Face(issue.title, issue.body, issue.open, issue.labels & MANAGED_LABELS)
+    # The text of a closed issue is not read, and nobody needs it to be brought up to date.
+    parts = {
+        "title": new.title != now.title,
+        "body": issue.open and new.body != now.body,
+        "state": new.open != now.open,
+        "labels": issue.open and new.labels != now.labels,
+    }
+    return tuple(name for name, differs in parts.items() if differs)
+
+
+def _sending(
+    ticket: int, issue: int | None, parts: tuple[str, ...], new: Face, before: str
+) -> Sending:
+    lines = difflib.unified_diff(before.splitlines(), new.body.splitlines(), lineterm="", n=0)
+    diff = [x for x in lines if not x.startswith(("---", "+++", "@@"))] if "body" in parts else []
+    return Sending(ticket, issue, parts, new, "\n".join(diff), tuple(private_parts(new)))
+
+
+def shown(ticket: Ticket, tickets: Mapping[int, Ticket], issues: Mapping[int, int]) -> Face:
+    return face(
+        ticket,
+        [f"#{issues[b]}" if b in issues else tickets[b].title for b in sorted(ticket.blocked_by)],
+    )
+
+
+def seen(issue: Issue) -> str:
+    """The part of an issue that the board writes, as it is on GitHub now."""
+    labels = issue.labels & MANAGED_LABELS
+    return _hash(Face(issue.title, issue.body, issue.open, labels))
+
+
+def _hash(what: Face) -> str:
+    data = [what.title, what.body, what.open, sorted(what.labels)]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()

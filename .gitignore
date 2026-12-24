@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+dist/
+.DS_Store
+.afk/
+# names that must never be published, one per line; tests/test_public.py searches for them
+private-names.txt
