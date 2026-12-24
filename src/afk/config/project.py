@@ -17,7 +17,7 @@ from afk.domain.tickets import Lane
 
 FILE = Path(".afk") / "config.toml"
 KNOWN: dict[str, set[str] | None] = {
-    "project": {"key", "repo", "base"},
+    "project": {"key", "repo", "base", "wiki"},
     "policy": {
         "auto_merge",
         "architect_on_standard",
@@ -79,6 +79,7 @@ class Project:
     # What the owner tells everybody in a role, from `.afk/roles/ROLE.md`.
     notes: Mapping[Role, str] = field(default_factory=dict)
     health_hours: float = 3  # between two looks for signs of trouble; 0: never
+    wiki: str = ""  # a folder in the repository with pages of background knowledge
 
 
 @dataclass(frozen=True)
@@ -181,6 +182,7 @@ def parse(doc: Mapping[str, object]) -> Project:
         agents,
         {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
         health_hours=_hours(policy),
+        wiki=_wiki(project),
     )
 
 
@@ -205,6 +207,14 @@ def _qa(name: str, table: object) -> QaProfile:
 def _flag(policy: Mapping[str, object], name: str) -> bool:
     if not isinstance(value := policy.get(name, False), bool):
         raise ConfigError(f"policy.{name} must be true or false")
+    return value
+
+
+def _wiki(project: Mapping[str, object]) -> str:
+    """Only inside the repository: a page is as public as the changes that agents make with it."""
+    value = project.get("wiki", "")
+    if not isinstance(value, str) or value.startswith(("/", "~")) or ".." in Path(value).parts:
+        raise ConfigError('project.wiki must be a folder in the repository, like "docs/wiki"')
     return value
 
 

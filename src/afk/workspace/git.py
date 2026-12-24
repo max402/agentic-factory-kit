@@ -275,6 +275,15 @@ class Workspace:
         )
 
 
+def tracked(checkout: Path) -> list[str]:
+    """The files of the project, as paths in its checkout."""
+    command = ["git", "-C", str(checkout), "ls-files", "-z"]
+    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise GitError(done.stderr.strip())
+    return [f for f in done.stdout.split("\0") if f]
+
+
 def _env(parent: Mapping[str, str], settings: Mapping[str, str]) -> dict[str, str]:
     kept = {k: v for k, v in parent.items() if not k.startswith("GIT_")}
     who = {f"GIT_{r}_{k}": v for r in ("AUTHOR", "COMMITTER") for k, v in _WHO}

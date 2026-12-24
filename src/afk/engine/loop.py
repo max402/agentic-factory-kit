@@ -70,6 +70,7 @@ from afk.engine.cost import RAN, WASTED, used
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.health import Health, Improve, lessons_for, propose
 from afk.engine.report import SPLIT, UNPROVEN
+from afk.engine.wiki import pages_for
 from afk.machine.processes import end_left_over, goes_on
 from afk.providers.tool import Outcome
 from afk.workspace.git import Workspace
@@ -716,10 +717,18 @@ class Loop:
             said["undo"] = undo.value
         self.board.note(number, done.agent.name, RAN, "", detail | said)
 
+    def _background(self, ticket: Ticket) -> str:
+        """What is not in the ticket: pages of the wiki and the lessons of others."""
+        found = list[tuple[str, str]]()
+        if self.project.wiki:
+            folder = self.work.main / self.project.wiki
+            found = [(p.path.name, p.text) for p in pages_for(folder, ticket)]
+        return prompts.wiki(found) + prompts.lessons(lessons_for(self.board, ticket))
+
     def _write(self, ticket: Ticket, step: Step, s: Situation, logs: Path, tries: int) -> Work:
         n, text = ticket.number, prompts.ticket_text(ticket, self.name(ticket.number))
         text += self._earlier(ticket)
-        text += prompts.lessons(lessons_for(self.board, ticket))
+        text += self._background(ticket)
         senior = step.action is Action.SENIOR_ATTEMPT
         devs, seniors = (self.project.roles.get(r, ()) for r in (Role.DEV, Role.SENIOR_DEV))
         strongest = max((c.level for c in (seniors if senior else devs)), default=1)
@@ -1182,7 +1191,7 @@ class Loop:
             whole = prompts.ticket_text(self.board.ticket(parent), self.name(parent))
             text += f"\n\nIt is one part of this bigger one. Work out only the part.\n\n{whole}"
             text += self._earlier(ticket)
-        text += prompts.lessons(lessons_for(self.board, ticket))
+        text += self._background(ticket)
         text += prompts.product(self.board.brief())
         prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
         has = [c.id for c in ticket.criteria]

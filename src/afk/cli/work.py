@@ -30,6 +30,7 @@ from afk.engine.report import MARK, OWNER, collect, decision_line, news_of_decis
 from afk.engine.service import Switches, serve
 from afk.engine.update import Updates
 from afk.engine.watch import forecast, forecast_words
+from afk.engine.wiki import pages, problems
 from afk.forge.app import SignedIn, ci_passed
 from afk.forge.github import ask_gh, read_issues, repo_of
 from afk.forge.issues import Copies, copy_now
@@ -39,7 +40,7 @@ from afk.machine.login import AtLogin
 from afk.providers.catalog import STEERING, tool_of
 from afk.providers.tool import talk
 from afk.workspace.code import OwnCode
-from afk.workspace.git import Workspace
+from afk.workspace.git import Workspace, tracked
 
 OWN_KEY = "AFK"  # the project in which afk works on itself
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
@@ -101,6 +102,17 @@ def _health(desk: Desk) -> None:
     judged = desk.board.noted(SIGN)[-20:]
     lines = [f"{e.at[:16]}  {e.detail['sign']}: {e.detail['verdict']}. {e.why}" for e in judged]
     desk.say([asdict(e) for e in judged], "\n".join(lines) or "nothing was judged yet")
+
+
+def _wiki(desk: Desk) -> None:
+    if not desk.project.wiki:
+        raise ConfigError('there is no wiki; name its folder with wiki = "docs/wiki" in [project]')
+    root = main_checkout(desk.args.project)
+    folder = root / desk.project.wiki
+    wrong = [(str(p.path.relative_to(folder)), text) for p, text in problems(folder, tracked(root))]
+    text = "\n".join(f"{name} {text}" for name, text in wrong)
+    good = f"{len(pages(folder))} pages, nothing wrong"
+    desk.say([{"page": name, "problem": text} for name, text in wrong], text or good)
 
 
 def _lessons(desk: Desk) -> None:
@@ -393,6 +405,7 @@ def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # 
     talk_to.add_argument("--first", action="store_true", help="talk about the product first")
     health = command(into, "health", _health, "signs of trouble, and what came of them")
     health.add_argument("--now", action="store_true", help="look now, without asking a model")
+    command(into, "wiki", _wiki, "what is wrong or out of date in the project's wiki")
     lessons = command(into, "lessons", _lessons, "what agents have learned about this project")
     lessons.add_argument("--keep", type=int, metavar="N", help="tell it to the next agents")
     lessons.add_argument("--drop", type=int, metavar="N", help="do not tell it any more")

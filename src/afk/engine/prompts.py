@@ -71,6 +71,11 @@ def lessons(known: Iterable[str]) -> str:
     return f"\n\n## What others have learned here\n\n{listed}" if listed else ""
 
 
+def wiki(found: Iterable[tuple[str, str]]) -> str:
+    listed = "\n\n".join(f"### {name}\n\n{text}" for name, text in found)
+    return f"\n\n## Background from the project's wiki\n\n{listed}" if listed else ""
+
+
 def health(signs: Iterable[str], proposed: Iterable[str], known: Iterable[str]) -> str:
     listed = "\n\n".join(signs) or "none"
     new = "\n".join(proposed) or "none"
