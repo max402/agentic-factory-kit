@@ -132,6 +132,9 @@ afk starts Claude Code, Codex and Grok Build with the plans you are signed in to
 What belongs to the machine is in `~/.config/afk/machine.toml`. All of it is optional:
 
 ```toml
+update_itself = false        # restart with new code of afk once it is on main and its tests have passed;
+                             # only if afk runs from a clean checkout of main. New code that does not
+                             # start, or breaks down within an hour, is taken back
 heavy_jobs = 1               # builds and full tests at the same time
 closed = ["~/notes"]         # more places closed to agents
 accepted_gaps = []           # ways out you accept: files, write, network, github, keychain

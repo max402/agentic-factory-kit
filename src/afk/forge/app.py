@@ -43,8 +43,8 @@ def request(method: str, path: str, body: object, authorization: str) -> Any:  #
     ask = urllib.request.Request(  # noqa: S310  HOST is https
         HOST + path,
         data,
-        {
-            "Authorization": authorization,
+        ({"Authorization": authorization} if authorization else {})
+        | {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "afk",
@@ -145,6 +145,22 @@ class SignedIn:
         if done.returncode:
             raise GithubError("the key of the GitHub app cannot be used")
         return (text + b"." + _b64(done.stdout)).decode()
+
+
+def ci_passed(app: GithubApp | None, repo: str, commit: str, send: Send = request) -> bool:
+    """Whether everything that the push of this commit has started ended well. Only reads.
+
+    A public repository needs no app.
+    """
+    path = f"/repos/{repo}/actions/runs?head_sha={commit}&event=push&per_page=100"
+    try:
+        found = SignedIn(app, repo, send)("GET", path) if app else send("GET", path, None, "")
+    except NotFoundError:
+        if not app:
+            raise
+        found = send("GET", path, None, "")
+    newest = {r["workflow_id"]: r for r in sorted(found["workflow_runs"], key=lambda r: r["id"])}
+    return bool(newest) and all(r["conclusion"] == "success" for r in newest.values())
 
 
 def app_problems(app: GithubApp, repo: str, needs: Mapping[str, str], send: Send) -> list[str]:

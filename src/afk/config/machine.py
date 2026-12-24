@@ -59,6 +59,7 @@ class Machine:
     closed: tuple[str, ...] = ()
     writer: GithubApp | None = None
     reviewer: GithubApp | None = None
+    update_itself: bool = False  # follow the base branch of afk's own code
 
     def private(self) -> tuple[str, ...]:
         keys = [p.key_file for p in self.providers.values() if p.key_file]
@@ -89,16 +90,22 @@ def load_machine(path: Path) -> Machine:
 
 
 def parse_machine(doc: Mapping[str, object]) -> Machine:
-    if unknown := doc.keys() - {"accepted_gaps", "closed", "github", "heavy_jobs", "providers"}:
+    known = {"accepted_gaps", "closed", "github", "heavy_jobs", "providers", "update_itself"}
+    if unknown := doc.keys() - known:
         raise ConfigError(f"unknown settings: {', '.join(sorted(unknown))}")
     heavy, tables = doc.get("heavy_jobs", 1), doc.get("providers", {})
     if type(heavy) is not int or heavy < 1:
         raise ConfigError("heavy_jobs must be 1 or more")
+    if not isinstance(update := doc.get("update_itself", False), bool):
+        raise ConfigError("update_itself must be true or false")
     if not isinstance(tables, dict):
         raise ConfigError("write a provider as [providers.NAME]")
     providers = {name: _provider(name, table) for name, table in tables.items()}
     gaps, closed = _texts(doc, "accepted_gaps"), _texts(doc, "closed")
-    return Machine(providers, heavy, frozenset(gaps), tuple(closed), *_apps(doc.get("github", {})))
+    writer, reviewer = _apps(doc.get("github", {}))
+    return Machine(
+        providers, heavy, frozenset(gaps), tuple(closed), writer, reviewer, update_itself=update
+    )
 
 
 def _apps(table: object) -> tuple[GithubApp | None, GithubApp | None]:

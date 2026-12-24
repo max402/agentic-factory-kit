@@ -5,6 +5,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
@@ -12,6 +13,7 @@ from pathlib import Path
 from threading import Event
 
 from afk.engine.loop import Loop
+from afk.engine.update import Updates
 from afk.machine.processes import end_left_over
 from afk.machine.slots import slot
 
@@ -77,6 +79,7 @@ def serve(
     *,
     until_done: bool = False,
     again: Callable[[], None] = start_again,
+    updates: Updates | None = None,
 ) -> bool:
     """False: another process has the loop already."""
     end, restart = Event(), Event()
@@ -91,10 +94,20 @@ def serve(
         with _awake():
             try:
                 loop.recover()
-                over = lambda: end.is_set() or restart.is_set()  # noqa: E731
+
+                def over() -> bool:
+                    if updates and updates.wants_restart(loop.pool):
+                        restart.set()
+                    return end.is_set() or restart.is_set()
+
                 _go_on(loop, switches, over, until_done=until_done)
                 if restart.is_set() and not end.is_set():
                     _hand_over(loop)
+            except Exception:
+                if not (updates and updates.broke_down()):
+                    raise
+                traceback.print_exc()
+                restart.set()
             finally:
                 if end.is_set() or not restart.is_set():
                     _leave(loop)

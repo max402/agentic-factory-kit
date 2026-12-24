@@ -21,14 +21,16 @@ from afk.engine.crew import Crew
 from afk.engine.loop import Loop
 from afk.engine.report import MARK, collect, decision_line, news_of_decisions, words
 from afk.engine.service import Switches, serve
+from afk.engine.update import Updates
 from afk.engine.watch import forecast, forecast_words
-from afk.forge.app import SignedIn
+from afk.forge.app import SignedIn, ci_passed
 from afk.forge.github import ask_gh, read_issues, repo_of
 from afk.forge.issues import Copies, copy_now
 from afk.forge.pulls import Pulls
 from afk.forge.sync import MirrorPlan, import_issues
 from afk.machine.login import AtLogin
 from afk.providers.catalog import STEERING
+from afk.workspace.code import OwnCode
 from afk.workspace.git import Workspace
 
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
@@ -92,9 +94,22 @@ def _run(desk: Desk) -> int:
             f" in {machine_file()}"
         )
     until_done = desk.args.until_done or desk.args.only_proofs
-    if serve(loop, Switches(_state(desk)), until_done=until_done):
+    updates = _updates(loop.say)
+    if serve(loop, Switches(_state(desk)), until_done=until_done, updates=updates):
         return 0
     raise ConfigError("the loop of this project runs already")
+
+
+def _updates(say: Callable[[str], None]) -> Updates | None:
+    machine = load_machine(machine_file())
+    if not machine.update_itself:
+        return None
+    code = Path(__file__).resolve().parents[3]
+    repo = repo_of(code) if (code / ".git").exists() else ""
+    if not repo:
+        raise ConfigError("update_itself needs afk to run from a checkout of its repository")
+    tested = partial(ci_passed, machine.writer, repo)
+    return Updates(OwnCode(code), tested, state_folder() / "own", say)
 
 
 def copy_tickets(desk: Desk) -> MirrorPlan:
