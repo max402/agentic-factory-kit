@@ -73,3 +73,13 @@ def test_the_report_goes_on_where_it_ended(board: Board, tmp_path: Path) -> None
     second = collect(board, board.mark(MARK))
     assert second.finished == []
     assert len(second.waiting) == 1  # until it is answered
+
+
+def test_the_report_forgets_a_trouble_that_is_over(board: Board) -> None:
+    n = board.add(ticket(1), "me")
+    board.note(n, "afk", "failed", "review: no answer")
+    assert [t[0] for t in collect(board, 0).trouble] == [n]
+    board.move(n, State.SHAPING, "me")
+    assert collect(board, 0).trouble == []
+    board.note(n, "afk", "failed", "work it out: no answer")
+    assert [t[2] for t in collect(board, 0).trouble] == ["work it out: no answer"]

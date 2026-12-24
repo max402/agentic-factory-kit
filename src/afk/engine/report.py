@@ -37,6 +37,8 @@ def collect(board: Board, after: int) -> Report:
         state = e.detail.get("state")
         if e.what == "moved" and isinstance(state, list):
             moved[e.ticket] = (str(state[-1]), e.why)
+        if e.what in {"moved", SPLIT}:
+            failed.pop(e.ticket, None)  # it went on, so the trouble is over
         if e.what in {"failed", "away"}:
             failed[e.ticket] = e.why
     return Report(
