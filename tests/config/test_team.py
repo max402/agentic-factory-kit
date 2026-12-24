@@ -18,7 +18,7 @@ key = "SHOP"
 
 [roles]
 dev = ["small"]
-reviewer = ["big-low", "small"]
+reviewer = ["big-low"]
 qa = []
 
 [agents.small]
@@ -37,7 +37,7 @@ level = 4
 def test_roles_share_named_agents() -> None:
     project = parse(tomllib.loads(TEXT))
     assert project.agents == {"small": SMALL, "big-low": BIG}
-    assert project.roles == {Role.DEV: (SMALL,), Role.REVIEWER: (BIG, SMALL), Role.QA: ()}
+    assert project.roles == {Role.DEV: (SMALL,), Role.REVIEWER: (BIG,), Role.QA: ()}
 
 
 @pytest.mark.parametrize(
@@ -47,6 +47,8 @@ def test_roles_share_named_agents() -> None:
         ('dev = ["small"]', 'dev = "small"', "must be a list"),
         ('dev = ["small"]', 'dev = ["small", "small"]', "twice"),
         ('dev = ["small"]', 'boss = ["small"]', "unknown settings: roles.boss"),
+        ('["big-low"]', '["big-low", "small"]', "small is too weak to judge a change"),
+        ("qa = []", 'architect = ["small"]', "roles.architect: small is too weak"),
         ("level = 1", "level = 9", "agents.small.level"),
         ("level = 1", "level = true", "agents.small.level"),
         ('effort = "high"', 'efort = "high"', "unknown settings: agents.small.efort"),

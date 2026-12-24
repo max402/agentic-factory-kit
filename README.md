@@ -26,7 +26,8 @@ architect_on_standard = true        # the architect also reviews standard ticket
 [roles]                 # who may do it; the one with the most of its plan left starts
 dev = ["local-high"]
 senior_dev = ["sonnet-high"]
-reviewer = ["sonnet-low", "opus-medium"]   # must be stronger than the author
+reviewer = ["sonnet-low", "opus-medium"]   # must be stronger than the author, and level 3 or more
+                        # when no reviewer has usage left, reviews wait and other work goes on
 
 [agents.local-high]
 provider = "attic"      # a tool, or a server from machine.toml

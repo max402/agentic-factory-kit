@@ -6,7 +6,7 @@ A setting nobody knows is an error, so that a typing mistake never passes unnoti
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +27,8 @@ KNOWN: dict[str, set[str] | None] = {
     "agents": None,  # the owner names them
 }
 MAX_LEVEL = 5  # tickets need 1 to 3; more is for reviewers of the strongest authors
+# Weaker agents may write, but not judge. When none of the strong ones can start, a review waits.
+JUDGES, JUDGES_FROM = (Role.REVIEWER, Role.ARCHITECT), 3
 _KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}")
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 _NAME = re.compile(r"\w[\w.:/\[\]-]*")  # never starts with a dash: it becomes an argument
@@ -195,7 +197,16 @@ def _pool(role: str, names: object, agents: Mapping[str, Candidate]) -> tuple[Ca
         raise ConfigError(f"roles.{role}: there is no [agents.{missing[0]}]")
     if len(set(names)) < len(names):
         raise ConfigError(f"roles.{role} lists an agent twice")
+    if weak := too_weak(role, [agents[n] for n in names]):
+        raise ConfigError(
+            f"roles.{role}: {', '.join(weak)} is too weak to judge a change,"
+            f" that needs level {JUDGES_FROM} or more"
+        )
     return tuple(agents[n] for n in names)
+
+
+def too_weak(role: str, agents: Iterable[Candidate]) -> list[str]:
+    return [a.name for a in agents if role in JUDGES and a.level < JUDGES_FROM]
 
 
 def _agent(name: str, table: object) -> Candidate:

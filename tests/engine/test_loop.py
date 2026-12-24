@@ -471,3 +471,24 @@ def test_many_tickets_with_trouble_and_kills(
         ended = t.state in FINISHED | {State.PARKED}
         stuck_behind = any(tickets[b].state is not State.DONE for b in t.blocked_by)
         assert ended or stuck_behind, (n, t.state, loop_for(board, outside, tmp_path).why(n))
+
+
+def test_a_review_waits_for_a_strong_reviewer_and_other_work_goes_on(
+    board: Board, tmp_path: Path
+) -> None:
+    numbers = [board.add(ticket(n), "me") for n in (1, 2)]
+    outside, start = Outside(luck_of(1)), Outside.start
+    back, built = 6 * 3600.0, list[float]()
+
+    def limited(task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        if task.role is Role.REVIEWER and outside.now < back:
+            raise Nobody("sonnet: week limit: 100 % used")
+        if task.role is Role.DEV:
+            built.append(outside.now)
+        return start(outside, task, picked)
+
+    outside.start = limited  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert outside.merges == numbers
+    assert max(built) < 3600  # nobody waited with building
+    assert outside.now > back

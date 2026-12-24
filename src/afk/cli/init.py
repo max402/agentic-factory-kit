@@ -10,7 +10,17 @@ from difflib import unified_diff
 from pathlib import Path
 
 from afk.config.machine import Machine, Provider, load_machine, machine_file, parse_machine
-from afk.config.project import FILE, MAX_LEVEL, ConfigError, Project, load, main_checkout, parse
+from afk.config.project import (
+    FILE,
+    JUDGES_FROM,
+    MAX_LEVEL,
+    ConfigError,
+    Project,
+    load,
+    main_checkout,
+    parse,
+    too_weak,
+)
 from afk.config.write import project_text, provider_text
 from afk.domain.lanes import AUTO_MERGE
 from afk.domain.lifecycle import Role
@@ -21,11 +31,11 @@ from afk.providers.catalog import FOR_SERVERS, HOSTED, SERVED_LEVEL, TOOLS, WANT
 from afk.providers.tool import ToolError, environment, program, served
 
 ROLES = {
-    Role.ARCHITECT: "keeps the design and reviews changes to it; reads only",
+    Role.ARCHITECT: "keeps the design and reviews changes to it; level 3 or more; reads only",
     Role.ANALYST: "turns wishes into tickets and orders them; reads only",
     Role.DEV: "builds and repairs normal tickets",
     Role.SENIOR_DEV: "difficult tickets, and the one rescue when a dev gets stuck",
-    Role.REVIEWER: "checks changes; must be stronger than who wrote them; reads only",
+    Role.REVIEWER: "checks changes; level 3 or more, and stronger than who wrote them; reads only",
     Role.QA: "tries the running product and reports defects; reads only",
 }
 COMMENT = "# Made by `afk init`. Run it again to change it, or edit it by hand.\n\n"
@@ -178,7 +188,7 @@ class Guide:
             if not readers:
                 break
             self.say(f"  {', '.join(readers)} may only read, so it cannot be a {role.value}")
-        pool = []
+        pool, known = [], dict(agents)
         for option in chosen:
             effort, level = next(
                 ((e, lv) for o, e, lv in before if o == option), ("medium", option.level)
@@ -190,6 +200,12 @@ class Guide:
                     break
             answer = self.question(f"  Its level, 1 to {MAX_LEVEL}", str(level))
             pool.append(_agent(agents, option, effort, int(answer) if answer.isdecimal() else 0))
+        if weak := too_weak(role, pool):
+            self.say(f"  {', '.join(weak)} is too weak to judge a change; level {JUDGES_FROM} is")
+            self.say("  the least. When no strong one can start, the review waits.")
+            agents.clear()
+            agents.update(known)
+            return self._pool(role, options, agents)
         return tuple(pool)
 
     def _can_write(self, option: Option) -> bool:
