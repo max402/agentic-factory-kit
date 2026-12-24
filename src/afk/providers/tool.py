@@ -20,7 +20,8 @@ from typing import Any, Protocol
 
 from afk.config.machine import Provider
 from afk.domain.staffing import Window
-from afk.machine.processes import end_group, remember
+from afk.machine.keeper import kept
+from afk.machine.processes import ENDED, LeftOver, end_group, end_left_over, ended_with, remember
 from afk.providers.box import Box, Gap, own_folder
 
 KEEP = ("HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL")
@@ -222,11 +223,12 @@ def run(
     job: Job,
     parent: Mapping[str, str],
     used_up: Callable[[], str] = lambda: "",
+    slot: int | None = None,
 ) -> Reply:
     """Runs one agent to its end. Prompt, output and errors stay in the job's log folder.
 
     `used_up` is asked every minute and says why the plan has nothing left. The run stops then,
-    because some accounts would go on for money.
+    because some accounts would go on for money. `slot`: an open file that the agent's keeper holds.
     """
     job.logs.mkdir(parents=True, exist_ok=True)
     box = box_of(provider, job, parent)
@@ -236,49 +238,69 @@ def run(
     except ToolError as error:
         return Reply(Outcome.UNAVAILABLE, error=str(error))
     (job.logs / "prompt.md").write_text(job.prompt, encoding="utf-8")
-    out, errors = job.logs / "events.jsonl", job.logs / "errors.log"
+    out, errors = _output(job)
+    (job.logs / ENDED).unlink(missing_ok=True)
     with (
         (job.logs / "prompt.md").open("rb") as prompt,
         out.open("wb") as events,
         errors.open("wb") as problems,
         subprocess.Popen(
-            command,
+            kept(command, job.logs / ENDED, job.total + 60),
             stdin=prompt,
             stdout=events,
             stderr=problems,
             env=env,
             cwd=job.folder,
             start_new_session=True,
+            pass_fds=() if slot is None else (slot,),
         ) as process,
     ):
         remember(process.pid, job.logs)
         try:
-            late, spent = _wait(process, (out, errors), job, tool, used_up)
+            late, spent = _wait(process, job, tool, used_up)
         finally:
             end_group(process)
+    return _result(tool, job, late, spent)
+
+
+def go_on(tool: Tool, job: Job, since: float, used_up: Callable[[], str] = lambda: "") -> Reply:
+    """The same for an agent that runs already or has ended, since so many seconds."""
+    late, spent = _wait(LeftOver(job.logs), job, tool, used_up, since)
+    end_left_over(job.logs)
+    return _result(tool, job, late, spent)
+
+
+def _output(job: Job) -> tuple[Path, Path]:
+    return job.logs / "events.jsonl", job.logs / "errors.log"
+
+
+def _result(tool: Tool, job: Job, late: str, spent: str) -> Reply:
+    out, errors = _output(job)
+    code = ended_with(job.logs)
     reply = tool.reply(_events(out))
     if spent:
         return Reply(Outcome.LIMIT, reply.text, spent, reply.resets_at)
     if late:
         return Reply(Outcome.TIMEOUT, reply.text, late)
-    if reply.outcome is Outcome.OK and process.returncode:
-        return Reply(Outcome.FAILED, reply.text, f"ended with {process.returncode}")
+    ended = "was ended" if code is None else f"ended with {code}"
+    if reply.outcome is Outcome.OK and code != 0:
+        return Reply(Outcome.FAILED, reply.text, ended)
     if reply.outcome is Outcome.FAILED and not reply.error:
         said = errors.read_text(encoding="utf-8", errors="replace").strip()[-500:]
-        return Reply(Outcome.FAILED, reply.text, said or f"ended with {process.returncode}")
+        return Reply(Outcome.FAILED, reply.text, said or ended)
     return reply
 
 
 def _wait(
-    process: subprocess.Popen[bytes],
-    files: tuple[Path, Path],
+    process: subprocess.Popen[bytes] | LeftOver,
     job: Job,
     tool: Tool,
     used_up: Callable[[], str],
+    since: float = 0,
 ) -> tuple[str, str]:
     """Why it took too long, and why the plan is used up. Both empty: it ended by itself."""
-    start = heard = asked = time.monotonic()
-    size = 0
+    heard = asked = time.monotonic()
+    start, size, files = heard - since, 0, _output(job)
     with files[0].open("rb") as events:
         rest = b""
         while True:

@@ -3,9 +3,10 @@ import signal
 import subprocess
 import sys
 import textwrap
+from concurrent.futures import Future
 from pathlib import Path
 
-from afk.board.store import Board
+from afk.board.store import Board, OpenStep
 from afk.domain.lifecycle import State
 from afk.engine.service import Switches, serve
 from afk.machine.processes import end_left_over, remember
@@ -71,3 +72,43 @@ def test_what_a_dead_loop_left_is_ended_and_nothing_else(tmp_path: Path) -> None
         assert end_left_over(tmp_path)
         assert mine.wait(timeout=5)
     assert not end_left_over(tmp_path)
+
+
+def test_a_restart_waits_for_short_things_and_leaves_agents_alone(tmp_path: Path) -> None:
+    """The real signal, and a made-up new start instead of the new process."""
+    agent_logs, check_logs = tmp_path / "agent", tmp_path / "check"
+    sleep = ["sleep", "60"]
+    programs = []
+    for logs in (agent_logs, check_logs):
+        logs.mkdir()
+        programs.append(subprocess.Popen(sleep, start_new_session=True))
+        remember(programs[-1].pid, logs)
+    (agent_logs / "agent.json").write_text("{}", encoding="utf-8")
+    switches, again = Switches(tmp_path / "state"), []
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1)}
+    with Board.open(tmp_path / "b.db") as board:
+        numbers = [board.add(ticket(n), "me") for n in (1, 2)]
+        loop = loop_for(board, Outside(luck_of(1)), tmp_path)
+
+        def busy(*_: object, **__: object) -> bool:
+            for n, logs, action in zip(
+                numbers, (agent_logs, check_logs), ("build", "wait"), strict=True
+            ):
+                board.put_step(OpenStep(n, action, str(logs)))
+                loop.running[n] = Future()
+            loop.running[numbers[1]].set_result(lambda: None)
+            assert switches.restart() is not None
+            return False
+
+        loop.round = busy  # type: ignore[method-assign]
+        try:
+            assert serve(loop, switches, again=lambda: again.append(switches.pid.exists()))
+        finally:
+            for sign, handler in before.items():
+                signal.signal(sign, handler)
+        assert again == [True]
+        assert programs[0].poll() is None  # the agent
+        assert set(board.steps()) == set(numbers)  # the next start finds both
+    for program in programs:
+        program.kill()
+        program.wait()

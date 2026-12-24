@@ -1,5 +1,6 @@
 """Finds an agent for a role and runs it."""
 
+import json
 import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -12,7 +13,8 @@ from afk.config.project import ConfigError, Project
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate, Offer, able, independent, ranked, reviewers
 from afk.engine.meter import Meter, Reading
-from afk.machine.slots import slot
+from afk.machine.processes import AGENT, end_left_over, goes_on
+from afk.machine.slots import NO_LIMIT, slot_file
 from afk.providers.box import Gap
 from afk.providers.catalog import tool_of
 from afk.providers.tool import (
@@ -22,6 +24,7 @@ from afk.providers.tool import (
     ToolError,
     environment,
     gaps,
+    go_on,
     program,
     run,
     served,
@@ -93,12 +96,15 @@ class Crew:
         agents = self.fit(task.role, task.level, task.authors)
         if not agents:
             raise Nobody(self._why_nobody(task))
+        if going := self._going(task, agents):
+            picked()
+            return self._go_on(*going, task)
         offers = self.offers(agents)
         why = {n: o.blocked for n, o in offers.items() if o.blocked}
         for agent in ranked(agents, offers):
             provider = self.provider(agent)
-            with slot(self.state / "slots", provider.name, provider.slots) as held:
-                if not held:
+            with slot_file(self.state / "slots", provider.name, provider.slots) as held:
+                if held is None:
                     why[agent.name] = "all slots are taken"
                     continue
                 job = self._job(agent, task)
@@ -106,7 +112,7 @@ class Crew:
                     why[agent.name] = "its box is not closed, see afk doctor: " + ", ".join(through)
                     continue
                 picked()  # it has its place, so whoever comes next may look for one
-                return self._run(agent, provider, job)
+                return self._run(agent, provider, job, None if held == NO_LIMIT else held)
         raise Nobody("; ".join(f"{name}: {reason}" for name, reason in why.items()))
 
     def _why_nobody(self, task: Task) -> str:
@@ -124,9 +130,37 @@ class Crew:
         private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
         return Job(task.prompt, agent.model, folder, logs, agent.effort, writes, private)
 
-    def _run(self, agent: Candidate, provider: Provider, job: Job) -> Done:
+    def _going(self, task: Task, agents: Collection[Candidate]) -> tuple[Candidate, float] | None:
+        """Who does this already since before afk restarted, and the time of the start.
+
+        Whoever may not do it any more is ended.
+        """
+        if not task.logs or not goes_on(task.logs):
+            return None
+        try:
+            found = json.loads((task.logs / AGENT).read_text(encoding="utf-8"))
+            agent, begun = Candidate(**found["agent"]), float(found["begun"])
+        except (OSError, ValueError, TypeError, KeyError):
+            agent, begun = None, 0.0
+        if agent in agents and agent:
+            return agent, begun
+        end_left_over(task.logs)
+        return None
+
+    def _go_on(self, agent: Candidate, begun: float, task: Task) -> Done:
+        provider, job = self.provider(agent), self._job(agent, task)
+        used_up, since = self.meter.watch(provider, agent.model), max(0.0, self.clock() - begun)
+        return self._done(agent, provider, job, go_on(tool_of(provider), job, since, used_up))
+
+    def _run(self, agent: Candidate, provider: Provider, job: Job, slot: int | None) -> Done:
         used_up = self.meter.watch(provider, agent.model)
-        reply = run(tool_of(provider), provider, job, self.env, used_up)
+        job.logs.mkdir(parents=True, exist_ok=True)
+        about = {"agent": vars(agent), "begun": self.clock()}
+        (job.logs / AGENT).write_text(json.dumps(about), encoding="utf-8")
+        reply = run(tool_of(provider), provider, job, self.env, used_up, slot)
+        return self._done(agent, provider, job, reply)
+
+    def _done(self, agent: Candidate, provider: Provider, job: Job, reply: Reply) -> Done:
         if reply.outcome is Outcome.LIMIT and not provider.url:
             self.meter.limit_met(provider, reply.resets_at)
         return Done(agent, reply, job.logs)

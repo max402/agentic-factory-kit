@@ -15,7 +15,7 @@ import pytest
 from afk.board.form import to_data
 from afk.board.store import Board, OpenStep
 from afk.config.project import Project
-from afk.domain.history import Ci
+from afk.domain.history import Ci, add_up
 from afk.domain.lifecycle import FINISHED, Role, State
 from afk.domain.planner import Action, Step
 from afk.domain.staffing import Candidate
@@ -492,3 +492,46 @@ def test_a_review_waits_for_a_strong_reviewer_and_other_work_goes_on(
     assert outside.merges == numbers
     assert max(built) < 3600  # nobody waited with building
     assert outside.now > back
+
+
+def test_a_new_loop_takes_over_the_agent_and_its_checkout(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1), "me")
+    outside = Outside(luck_of(1))
+    logs = tmp_path / "runs" / "1-build-abc"
+    logs.mkdir(parents=True)
+    (logs / "agent.json").write_text("{}", encoding="utf-8")
+    (logs / "ended").write_text("0", encoding="utf-8")
+    board.move(n, State.BUILDING, "afk")
+    board.put_step(OpenStep(n, "build", str(logs)))
+    touched, folders, start = list[int](), list[Path | None](), outside.start
+
+    def noted(task: Task, picked: Callable[[], None] = lambda: None) -> Done:
+        folders.append(task.logs)
+        return start(task, picked)
+
+    def touch(n: int, *, keep_conflict: bool = False) -> str:  # noqa: ARG001
+        touched.append(n)
+        return ""
+
+    outside.start = noted  # type: ignore[method-assign]
+    bring, outside.bring_up_to_date = outside.bring_up_to_date, touch  # type: ignore[method-assign]
+    loop = loop_for(board, outside, tmp_path)
+    loop.recover()
+    assert (folders, touched) == ([logs], [])
+    assert add_up(board.history(n)).commit == "1:1"
+    outside.bring_up_to_date = bring  # type: ignore[method-assign]
+    run(board, outside, tmp_path)
+    assert outside.merges == [n]
+
+
+def test_an_agent_whose_step_is_no_longer_wanted_is_ended(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1), "me")
+    logs = tmp_path / "run"
+    logs.mkdir()
+    agent = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    remember(agent.pid, logs)
+    (logs / "agent.json").write_text("{}", encoding="utf-8")
+    board.put_step(OpenStep(n, "review", str(logs)))  # but nothing is built yet
+    loop_for(board, Outside(luck_of(1)), tmp_path).recover()
+    assert agent.wait(5) != 0
+    assert board.steps()[n].logs == ""

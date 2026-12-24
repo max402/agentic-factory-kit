@@ -150,6 +150,22 @@ def _resume(desk: Desk) -> None:
     desk.say({"paused": False}, "goes on")
 
 
+def _restart(desk: Desk) -> None:
+    """This process runs the new code already, so code that does not even start gets no further."""
+    loop_of(desk)
+    switches = Switches(_state(desk))
+    before = switches.restart()
+    if before is None:
+        raise ConfigError("the loop does not run; start it with `afk run`")
+    for _ in range(90):
+        time.sleep(1)
+        if switches.started() != before and switches.running():
+            said = "restarted with the code as it is now; running agents go on"
+            desk.say({"restarted": True}, said)
+            return
+    raise ConfigError(f"the loop has not come back; see {_state(desk)}")
+
+
 def _stop(desk: Desk) -> None:
     stopped = Switches(_state(desk)).stop()
     said = "stops; the next `afk run` repeats what was running" if stopped else "it does not run"
@@ -232,6 +248,7 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     why.add_argument("ticket")
     command(into, "pause", _pause, "finish what runs and start nothing new")
     command(into, "resume", _resume, "end the pause")
+    command(into, "restart", _restart, "take in new code of afk; the running agents go on")
     command(into, "stop", _stop, "end the loop and the agents it runs")
 
     login = command(into, "login", _login, "start the loop by itself at each login on this Mac")

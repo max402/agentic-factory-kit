@@ -60,7 +60,7 @@ from afk.engine.base import MERGED, BaseBranch
 from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.report import SPLIT, UNPROVEN
-from afk.machine.processes import end_left_over
+from afk.machine.processes import end_left_over, goes_on
 from afk.providers.tool import Outcome
 from afk.workspace.git import Workspace
 
@@ -96,6 +96,7 @@ CHOICES = {
     "split": "smaller tickets take its place",
 }
 MOST_TRIES = 3  # in a row that came to nothing
+NOT_KEPT = {Action.RUN_QA, Action.VERIFY}  # more than an agent, so a restart repeats them
 WRITING = {Action.BUILD, Action.REPAIR, Action.SENIOR_ATTEMPT}
 # Closer to done goes first.
 CLOSENESS = [
@@ -192,13 +193,32 @@ class Loop:
     # ------------------------------------------------------------------------- one round
 
     def recover(self) -> None:
-        """What a loop that died has left: its programs are ended, its steps start again."""
+        """What an earlier loop has left: its agents go on, everything else starts again."""
         self._stale = {d.ticket for d in self.board.decisions() if d.ticket and self._waits(d)}
         for step in self.board.steps().values():
-            if step.logs:
+            if step.logs and not self._carry_on(step):
                 end_left_over(Path(step.logs))
                 self.board.put_step(replace(step, logs="", why="afk ended in the middle"))
                 self.say(f"{self.name(step.ticket)}: {step.action} starts again")
+
+    def _carry_on(self, left: OpenStep) -> bool:
+        """Takes over the agent that does this step, if the step is still what has to happen."""
+        if not self.can_go_on(left) or self._is_off(left.ticket):
+            return False
+        if self.only_proofs and left.action != Action.SHAPE:
+            return False
+        tickets = self.board.tickets()
+        ticket = tickets[left.ticket]
+        step = next_step(self.situation(ticket, tickets))
+        if ticket.waiting or step.action != left.action:
+            return False
+        self.say(f"{self.name(left.ticket)}: {WORDS.get(step.action, step.action)} goes on")
+        return self._go(ticket, step, Path(left.logs))
+
+    @staticmethod
+    def can_go_on(step: OpenStep) -> bool:
+        """Its agent needs no afk to go on."""
+        return bool(step.logs) and step.action not in NOT_KEPT and goes_on(Path(step.logs))
 
     def round(self, *, start: bool = True) -> bool:
         """Takes in what has ended and starts what can start. False: nothing happened."""
@@ -410,7 +430,8 @@ class Loop:
 
     # -------------------------------------------------------------------- start and end
 
-    def _go(self, ticket: Ticket, step: Step) -> bool:
+    def _go(self, ticket: Ticket, step: Step, logs: Path | None = None) -> bool:
+        """`logs`: of a run that goes on. Else it gets a new folder."""
         number = ticket.number
         at_once = {
             Action.RAISE_LANE: self._raise_lane,
@@ -427,7 +448,7 @@ class Loop:
         except (OSError, ValueError, RuntimeError) as error:
             self._came_to_nothing(number, step.action, error)
             return False
-        logs = self.logs / f"{number}-{step.action}-{uuid.uuid4().hex[:8]}"
+        logs = logs or self.logs / f"{number}-{step.action}-{uuid.uuid4().hex[:8]}"
         before = self.board.steps().get(number)
         same = before is not None and before.action == step.action
         tries = before.tries if before and same else 0
@@ -675,18 +696,19 @@ class Loop:
         turn = self._next_turn()
 
         def work() -> Apply:
+            going = goes_on(logs)  # then the checkout belongs to the agent
             try:
                 path = self.work.prepare(n)
                 head = self.work.head(n)
-                if head != s.record.commit and self.work.started(n):
+                if head != s.record.commit and self.work.started(n) and not going:
                     # afk died after the commit and before it was written down.
                     self.work.push(n)
                     turn[1].set()
                     return lambda: self._worked(n, step, head, None)
                 left_over = self.work.dirty(n)
-                if not left_over and not self.work.started(n):
+                if not left_over and not self.work.started(n) and not going:
                     self.work.bring_up_to_date(n)  # the checkout may be from the shaping
-                if s.record.conflict and not left_over:
+                if s.record.conflict and not left_over and not going:
                     self.work.bring_up_to_date(n, keep_conflict=True)
                 if step.action is Action.BUILD:
                     prompt = prompts.build(text, left_over=left_over)
@@ -700,6 +722,9 @@ class Loop:
                 raise
             done = self._run(Task(role, prompt, path, level, (), logs), turn)
             commit = self.work.commit(n, f"{self.name(n)}: {ticket.title}")
+            if going and not commit and self.work.started(n):
+                head = self.work.head(n)  # committed before afk ended, but not written down
+                commit = head if head != s.record.commit else ""
             if commit:
                 self.work.push(n)
             return lambda: self._worked(n, step, commit, done)

@@ -5,9 +5,62 @@ import signal
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 
 FILE = "process"  # in the folder of a run
+AGENT = "agent.json"  # who runs there; only an agent can go on without afk
+ENDED = "ended"  # the exit code, once an agent has ended
+
+
+def ended_with(logs: Path) -> int | None:
+    try:
+        return int((logs / ENDED).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def goes_on(logs: Path) -> bool:
+    """An agent that an earlier afk has started still runs there, or has ended by itself."""
+    if not (logs / AGENT).exists():
+        return False
+    return ended_with(logs) is not None or LeftOver(logs).lives()
+
+
+class LeftOver:
+    """A program that another afk has started, or this one before it restarted itself."""
+
+    def __init__(self, logs: Path) -> None:
+        self.logs, self.returncode = logs, None
+        try:
+            pid, self.born = (logs / FILE).read_text(encoding="utf-8").split("\n", 1)
+            self.pid = int(pid)
+        except (OSError, ValueError):
+            self.pid, self.born = 0, ""
+
+    def lives(self) -> bool:
+        if not self.pid or not self.born:
+            return False
+        with suppress(ChildProcessError):  # after a restart it still is a child, and has to be
+            if os.waitpid(self.pid, os.WNOHANG)[0]:  # taken from the list when it has ended
+                return False
+        return _born(self.pid) == self.born
+
+    def wait(self, timeout: float) -> int:
+        """Like that of a program that was started here."""
+        end = time.monotonic() + timeout
+        while True:
+            # Asked for less often, because it starts a program each time.
+            if ended_with(self.logs) is not None or not self.lives():
+                for _ in range(50):  # its keeper is over in a moment
+                    if not self.lives():
+                        break
+                    time.sleep(0.1)
+                code = ended_with(self.logs)
+                return -1 if code is None else code
+            if time.monotonic() > end:
+                raise subprocess.TimeoutExpired("agent", timeout)
+            time.sleep(min(1.0, timeout))
 
 
 def remember(pid: int, logs: Path) -> None:

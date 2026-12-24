@@ -12,6 +12,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
+NO_LIMIT = -1
 INSIDE = "AFK_HEAVY"  # set for a heavy job, so that one inside another does not wait for it
 
 
@@ -21,14 +22,26 @@ def slot(folder: Path, name: str, count: int, *, wait: float | None = None) -> I
 
     `wait`: look again after so many seconds until there is one.
     """
+    with slot_file(folder, name, count, wait=wait) as held:
+        yield held is not None
+
+
+@contextmanager
+def slot_file(
+    folder: Path, name: str, count: int, *, wait: float | None = None
+) -> Iterator[int | None]:
+    """The same, but gives the open file. A program that inherits it holds the slot as well.
+
+    None: no slot is free. NO_LIMIT: there is no file.
+    """
     if not count:
-        yield True
+        yield NO_LIMIT
         return
     folder.mkdir(parents=True, exist_ok=True)
     while (held := _take(folder, name, count)) is None and wait is not None:
         time.sleep(wait)
     try:
-        yield held is not None
+        yield held
     finally:
         if held is not None:
             os.close(held)

@@ -1,6 +1,10 @@
 import json
 import os
-from collections.abc import Callable
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -10,6 +14,7 @@ from afk.config.project import Project
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
 from afk.engine.crew import Crew, Nobody, Task
+from afk.machine.processes import end_left_over, ended_with, goes_on
 from afk.machine.slots import slot
 from afk.providers import box as boxes
 from afk.providers import tool as tools
@@ -205,3 +210,67 @@ def test_problems_are_found_without_a_run(world: World) -> None:
         "nobody is independent of a",
     ):
         assert part in found
+
+
+STARTER = """
+import json, sys
+from pathlib import Path
+from afk.config.machine import Machine, Provider
+from afk.config.project import Project
+from afk.domain.lifecycle import Role
+from afk.domain.staffing import Candidate
+from afk.engine.crew import Crew, Task
+from afk.providers import box, tool
+from afk.providers.box import Gap
+tool.PLACES = box.HOSTS = ()
+env, work, logs = json.loads(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+a = Candidate("a", "big", 3, "low", "claude")
+roles = {Role.DEV: (a,)}
+machine = Machine({"claude": Provider("claude", "claude", slots=1)}, accepted_gaps=frozenset(Gap))
+Crew(Project("SHOP", agents={"a": a}, roles=roles), machine, env).start(
+    Task(Role.DEV, "Hi", work, logs=logs))
+"""
+
+
+@pytest.fixture
+def left(world: World, tmp_path: Path) -> Iterator[Path]:
+    """An agent whose afk was killed in the middle."""
+    page = json.dumps({"result": "Current week: 1% used"})
+    slow = {"asks": {"/usage": page}, "events": DONE, "sleep": 3}
+    install(world.bin, "claude", slow)
+    logs = tmp_path / "run"
+    command = [sys.executable, "-c", STARTER, json.dumps(world.env), str(world.work), str(logs)]
+    with subprocess.Popen(command) as afk:
+        for _ in range(100):
+            if goes_on(logs) and b"seen" in (logs / "events.jsonl").read_bytes():
+                break
+            time.sleep(0.1)
+        afk.kill()
+    install(world.bin, "claude", slow | {"events": []})  # a second start would bring nothing
+    assert goes_on(logs)
+    yield logs
+    end_left_over(logs)
+
+
+@pytest.mark.parametrize("down", [0, 4])
+def test_an_agent_goes_on_when_afk_dies(world: World, left: Path, down: int) -> None:
+    time.sleep(down)  # it may end while no afk is there
+    held = Provider("claude", "claude", slots=1)
+    crew = world.crew({Role.DEV: (A,)}, providers={"claude": held})
+    crew.clock = time.time
+    if not down:  # it still holds its slot, so no second one starts
+        with pytest.raises(Nobody, match="all slots are taken"):
+            crew.start(world.task())
+    done = crew.start(replace(world.task(), logs=left))
+    assert (done.agent, done.reply.outcome, done.reply.text) == (A, Outcome.OK, "done")
+    assert (left / "events.jsonl").read_text(encoding="utf-8").count('"type": "seen"') == 1
+    assert crew.start(replace(world.task(), logs=left)).reply.text == "done"  # read once more
+    with slot(crew.state / "slots", "claude", 1) as free:
+        assert free
+
+
+def test_an_agent_that_lost_its_role_is_ended(world: World, left: Path) -> None:
+    done = world.crew({Role.DEV: (B,)}).start(replace(world.task(), logs=left))
+    assert done.agent == B
+    assert '"seen"' in (left / "events.jsonl").read_text(encoding="utf-8")
+    assert not goes_on(left) or ended_with(left) == 0
