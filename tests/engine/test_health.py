@@ -1,6 +1,7 @@
 """What goes wrong again and again is noticed by rules, judged once, and lessons are passed on."""
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from afk.engine.answers import BadAnswerError
 from afk.engine.cost import RAN, WASTED
 from afk.engine.crew import Done, Task
 from afk.engine.health import (
+    HELPED,
     PROPOSED,
     Health,
     all_lessons,
@@ -138,6 +140,31 @@ def test_a_sign_is_judged_once_and_its_ticket_is_an_idea(board: Board, tmp_path:
     fail(board, n)
     assert look.look()  # it came back
     assert "Trouble that came up again" in words(collect(board, 0), str)
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_a_week_after_its_ticket_a_trouble_that_stayed_away_is_solved(
+    board: Board, tmp_path: Path, back: bool
+) -> None:
+    n = board.add(ticket(1), "me")
+    fail(board, n)
+    look = Look(board, sign("ticket"), tmp_path)
+    look.look()
+    whole = ticket(2)
+    fields = {n: getattr(whole, n) for n in ("story", "criteria", "out_of_scope", "size", "level")}
+    board.edit(2, fields, "me")
+    way = (State.SHAPING, State.READY, State.BUILDING, State.CHECKING, State.REVIEWING)
+    for state in (*way, State.MERGING, State.VERIFYING, State.DONE):
+        board.move(2, state, "me")
+    if back:
+        fail(board, n)
+    look.now = datetime.now(UTC).timestamp() + 3 * 86400
+    look.look()
+    assert not board.noted(HELPED)
+    look.now += 5 * 86400
+    for _ in range(3):
+        look.look()
+    assert len(board.noted(HELPED)) == (0 if back else 1)
 
 
 @pytest.mark.parametrize(("verdict", "asked"), [("ignore", 1), ("watch", 2)])

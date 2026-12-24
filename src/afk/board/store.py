@@ -149,6 +149,7 @@ class Entry:
     what: str
     why: str
     detail: dict[str, object]
+    number: int = 0  # only `noted` fills it
 
 
 @dataclass(frozen=True)
@@ -334,11 +335,11 @@ class Board:
         """All events of these kinds, of whatever ticket, the oldest first."""
         marks = ", ".join("?" * len(what))
         rows = self._db.execute(
-            "SELECT ticket, at, who, what, why, detail FROM event"  # noqa: S608
+            "SELECT ticket, at, who, what, why, detail, id FROM event"  # noqa: S608
             f" WHERE what IN ({marks}) ORDER BY id",
             what,
         )
-        return [Entry(t, at, who, w, why, json.loads(d)) for t, at, who, w, why, d in rows]
+        return [Entry(t, at, who, w, why, json.loads(d), i) for t, at, who, w, why, d, i in rows]
 
     def history(self, number: int) -> list[Event]:
         found = (e.detail for e in self.events(number) if e.what == HISTORY)

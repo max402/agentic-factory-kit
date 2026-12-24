@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from afk.board.store import Board, Entry
-from afk.domain.lifecycle import FINISHED, Role
+from afk.domain.lifecycle import FINISHED, Role, State
 from afk.domain.tickets import Ticket
 from afk.engine import answers, prompts
 from afk.engine.cost import RAN, used
@@ -26,6 +26,8 @@ from afk.providers.tool import Outcome
 
 MARK = "health"
 SIGN = "sign"
+HELPED = "helped"
+WEEK = 7 * 86400.0
 PROPOSED, JUDGED = "lesson", "lesson_judged"
 MOST_TICKETS = 3  # a day
 MOST_LESSONS, LONGEST = 10, 300  # for one agent; characters of one lesson
@@ -116,11 +118,12 @@ class Health:
         if not hours or self.clock() < self._next:
             return []
         self._next = self.clock() + hours * 3600
+        helped = self._what_helped()
         signs, until = self.new_signs()
         proposed = [x for x in all_lessons(self.board) if x.kept is None]
         if not signs and not proposed:
             self.board.set_mark(MARK, until)
-            return []
+            return helped
         prompt = prompts.health(
             [_sign_words(i, s) for i, s in enumerate(signs, start=1)],
             [f"{x.number}. {x.text}" for x in proposed],
@@ -130,7 +133,7 @@ class Health:
         task = Task(Role.ANALYST, prompt, self.folder, 1, (), logs)
         self._asked = signs, proposed, until, beside(lambda: self.crew.start(task))
         self.running = logs
-        return []
+        return helped
 
     def new_signs(self) -> tuple[list[Signal], int]:
         """Those that nobody has judged, that are watched, or that came back after their ticket."""
@@ -155,6 +158,31 @@ class Health:
         if self.running and self._asked and not self._asked[3].done():
             with suppress(OSError):
                 end_left_over(self.running)
+
+    def _what_helped(self) -> list[str]:
+        """A week after its ticket is done, a trouble that stayed away counts as solved."""
+        ended = {
+            e.ticket: e
+            for e in self.board.noted("moved")
+            if isinstance(s := e.detail.get("state"), list) and s[-1] == State.DONE
+        }
+        said = {e.detail["fingerprint"] for e in self.board.noted(HELPED)}
+        found = list[str]()
+        for e in self.board.noted(SIGN):
+            made, mark = e.detail.get("made"), e.detail["fingerprint"]
+            end = ended.get(made) if isinstance(made, int) else None
+            if mark in said or not end or self._age(end) < WEEK:
+                continue
+            if any(s.fingerprint == mark for s in signals(self.board, end.number, self.clock())):
+                continue  # it came back, and is judged again
+            said.add(mark)
+            why = f"it has not come back in the week after ticket {made}"
+            self.board.note(e.ticket, "afk", HELPED, why, {"fingerprint": mark})
+            found.append(f"{e.detail['sign']}: {why}")
+        return found
+
+    def _age(self, entry: Entry) -> float:
+        return self.clock() - datetime.fromisoformat(entry.at).timestamp()
 
     def _take_in(self, improve: Improve) -> list[str]:
         assert self._asked  # noqa: S101
