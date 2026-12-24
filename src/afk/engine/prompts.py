@@ -75,7 +75,7 @@ def review(ticket: str, diff: str, checks: str, known: Iterable[str]) -> str:
         f"""
 
 Earlier reviews found the causes below. Name each one again under the same `cause` with its `state`:
-resolved, still_failing, regressed, awaiting_evidence or withdrawn.
+resolved, still_failing, regressed, awaiting_evidence or withdrawn. Keep its `blocking` as it was.
 {before}"""
         if before
         else ""

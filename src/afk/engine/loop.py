@@ -40,7 +40,15 @@ from afk.domain.lifecycle import FINISHED, Role, State, after_work
 from afk.domain.planner import Action, Situation, Step, Waiting, next_step, senior_available
 from afk.domain.priority import open_blockers, queue_key, settle_priorities
 from afk.domain.proofs import required_profiles
-from afk.domain.review import Status, Verdict, Word, blocks_anyway, dropped_causes, judge
+from afk.domain.review import (
+    Status,
+    Verdict,
+    Word,
+    blocks_anyway,
+    dropped_causes,
+    judge,
+    keep_weight,
+)
 from afk.domain.review import answer_problems as problems_of
 from afk.domain.staffing import Candidate, for_level, independent
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
@@ -826,7 +834,9 @@ class Loop:
         authors = self._authors(events)
         known = {c.id: c for c in record.causes}
         texts = _findings(events)
-        listed = [f"{i}: {texts.get(i, '')}" for i in known]
+        listed = [
+            f"{i}{'' if c.blocking else ' (a note)'}: {texts.get(i, '')}" for i, c in known.items()
+        ]
         output = str((_last(events, CHECKED) or {}).get("output") or "")
         for profile, ran in record.qa.items():
             said = next(e.why for e in reversed(events) if _is_qa(e, profile))
@@ -866,7 +876,14 @@ class Loop:
         review: answers.Review,
         authors: tuple[Candidate, ...],
     ) -> None:
-        n, causes = ticket.number, tuple(f.cause for f in review.findings)
+        n = ticket.number
+        causes = keep_weight(s.record.causes, [f.cause for f in review.findings])
+        review = replace(
+            review,
+            findings=tuple(
+                replace(f, cause=c) for f, c in zip(review.findings, causes, strict=True)
+            ),
+        )
         settled = {"resolved", "withdrawn"}
         open_ones = [f for f in review.findings if f.cause.disposition.value not in settled]
         blocking = any(f.cause.blocking for f in open_ones)

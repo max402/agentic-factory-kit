@@ -13,6 +13,7 @@ from afk.domain.review import (
     criteria_changes,
     dropped_causes,
     judge,
+    keep_weight,
     progress,
     settle_answers,
 )
@@ -155,3 +156,29 @@ def test_criteria_are_frozen_but_a_proof_may_come_later() -> None:
         "AC2: removed",
         "AC3: added",
     ]
+
+
+def test_a_later_review_does_not_turn_notes_into_blockers() -> None:
+    before = [
+        Cause("C1"),
+        Cause("C2"),
+        Cause("C3"),
+        *(Cause(f"C{n}", blocking=False) for n in (4, 5, 6)),
+    ]
+    later = [
+        Cause("C1", FIXED, blocking=False),
+        Cause("C2", FAILS),
+        Cause("C3", FIXED, blocking=False),
+        Cause("C4", FAILS),
+        Cause("C5", Disposition.REGRESSED),
+        Cause("C6", FAILS, blocking=False),
+        Cause("C7"),
+    ]
+    got = keep_weight(before, later)
+    assert [c.id for c in got if c.blocking] == ["C1", "C2", "C3", "C5", "C7"]
+    assert (progress(got[:4]).failing, progress(got[:4]).assessed) == (1, 3)
+    assert judge(2, got[:4], ["C1"], blocks=True).verdict is Verdict.CHANGES_REQUESTED
+
+
+def test_a_blocker_may_become_a_note() -> None:
+    assert not keep_weight([Cause("C1")], [Cause("C1", FAILS, blocking=False)])[0].blocking

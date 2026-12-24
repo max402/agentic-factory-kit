@@ -5,7 +5,7 @@ Waiting, holds and collecting proof use up none of them.
 """
 
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from afk.domain.tickets import Criterion
@@ -216,6 +216,22 @@ def dropped_causes(known: Iterable[str], causes: Iterable[Cause]) -> list[str]:
     """Earlier causes that a later review says nothing about. Such a review does not count."""
     judged = {c.id for c in causes}
     return [i for i in known if i not in judged]
+
+
+def keep_weight(known: Iterable[Cause], causes: Iterable[Cause]) -> tuple[Cause, ...]:
+    """A later review says how an earlier cause is now, not whether it was a blocker or a note.
+
+    Seen for real: a review called the repaired blockers notes and the old notes blockers. So the
+    count said that nothing was repaired. A note may block only if the repair made it worse.
+    """
+    before = {c.id: c.blocking for c in known}
+
+    def weight(c: Cause) -> bool:
+        if before.get(c.id, c.blocking):
+            return c.blocking or c.disposition is Disposition.RESOLVED
+        return c.blocking and c.disposition is Disposition.REGRESSED
+
+    return tuple(replace(c, blocking=weight(c)) if c.id in before else c for c in causes)
 
 
 def criteria_changes(frozen: Iterable[Criterion], now: Iterable[Criterion]) -> list[str]:
