@@ -4,6 +4,7 @@ import json
 import random
 from collections import Counter
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -83,6 +84,10 @@ class Outside:
         return self.seen[n] == self.base
 
     def fetch(self) -> None: ...
+
+    @contextmanager
+    def unchanged(self, _: int) -> Iterator[None]:
+        yield
 
     @staticmethod
     def branch(n: int) -> str:
@@ -259,6 +264,14 @@ def test_a_wish_is_worked_out_and_built_but_an_idea_is_not(board: Board, tmp_pat
     assert outside.merges == [wish]
     assert board.ticket(idea).state is State.IDEA
     assert [d.chosen for d in board.decisions()] == ["red"]
+
+
+def test_a_ticket_that_waits_for_something_is_left_alone(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1, waiting="for the new phone"), "me")
+    outside = Outside(luck_of(1))
+    run(board, outside, tmp_path)
+    assert outside.merges == []
+    assert loop_for(board, outside, tmp_path).why(n) == "waits: for the new phone"
 
 
 def test_a_wish_that_cannot_be_worked_out_is_put_aside(board: Board, tmp_path: Path) -> None:

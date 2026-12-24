@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from afk.engine.crew import Done, Task
 from afk.engine.loop import Loop
 from afk.forge.pulls import Pulls
 from afk.providers.tool import Outcome, Reply
-from tests.engine.test_loop import DEV, PROJECT, SENIOR, ticket
+from tests.engine.test_loop import DEV, PROJECT, SENIOR, Killed, luck_of, ticket
 from tests.github import FakeGithub
 from tests.workspace.test_git import git, practice
 
@@ -166,6 +167,35 @@ def test_an_answer_that_got_lost_makes_nothing_happen_twice(world: World, what: 
     assert world.board.ticket(n).state is State.DONE
     assert max(Counter(world.github.writes).values()) == 1
     assert len(world.merged_in_base()) == 1
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_dying_at_any_write_repeats_nothing(world: World, seed: int) -> None:
+    numbers = [world.add(n) for n in range(1, 6)]
+    luck = luck_of(seed)
+    deaths = 0
+
+    def die() -> None:
+        nonlocal deaths
+        if luck.random() < 0.3:
+            deaths += 1
+            raise Killed
+
+    world.github.die = die
+    world.team.refuse = 2
+    while True:
+        try:
+            world.run()
+            break
+        except Killed:
+            world.loop = replace(world.loop, running={}, _checked={}, _no_place=set())
+            world.loop.recover()
+    assert deaths > 3
+    assert {world.board.ticket(n).state for n in numbers} == {State.DONE}
+    assert len(world.merged_in_base()) == 5
+    assert len(world.github.pulls) == 5
+    said = [(r["pull"], r["body"].rpartition("<!--")[2]) for r in world.github.reviews]
+    assert len(said) == len(set(said))
 
 
 def test_a_yes_still_counts_after_other_merges(world: World) -> None:

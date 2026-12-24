@@ -6,11 +6,12 @@ branch is merged into the ticket's branch, and a merge that has already happened
 
 import os
 import re
-import shutil
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import RLock
 
 NAME, MAIL = "afk", "afk@localhost"
 REMOTE = ("fetch", "push")
@@ -45,6 +46,8 @@ class Workspace:
     base: str = "main"
     # Settings for git that carry a sign-in, new for each call because it runs out.
     login: Callable[[], Mapping[str, str]] = dict
+    # All checkouts share one git folder, and git does not wait for itself.
+    alone: RLock = field(default_factory=RLock, compare=False)
 
     def path(self, ticket: int) -> Path:
         return self.folder / str(ticket)
@@ -61,6 +64,10 @@ class Workspace:
 
     def prepare(self, ticket: int) -> Path:
         """The ticket's checkout, new from the base branch or as it was left."""
+        with self.alone:
+            return self._prepare(ticket)
+
+    def _prepare(self, ticket: int) -> Path:
         path = self.path(ticket)
         self.fetch()
         if (path / ".git").exists():
@@ -79,7 +86,10 @@ class Workspace:
         return bool(remote) and (self.main / remote).is_dir()
 
     def fetch(self) -> None:
-        self._git(self.main, "fetch", "-q", "origin", self.base)
+        # With the target, because a checkout that was cloned otherwise may not map it.
+        refs = f"+refs/heads/{self.base}:{self.remote_base}"
+        with self.alone:
+            self._git(self.main, "fetch", "-q", "origin", refs)
 
     def remove(self, ticket: int) -> bool:
         """False: it holds work that is nowhere else, so it stays."""
@@ -88,13 +98,21 @@ class Workspace:
             return True
         if self.dirty(ticket) or not self.merged(ticket):
             return False
-        self._git(self.main, "worktree", "remove", "--force", str(path))  # ignored files go too
-        self._git(self.main, "branch", "-D", self.branch(ticket))
+        with self.alone:
+            self._git(self.main, "worktree", "remove", "--force", str(path))  # ignored files too
+            self._git(self.main, "branch", "-D", self.branch(ticket))
         return True
 
-    def free_space(self) -> int:
-        self.folder.mkdir(parents=True, exist_ok=True)
-        return shutil.disk_usage(self.folder).free
+    @contextmanager
+    def unchanged(self, ticket: int) -> Iterator[None]:
+        """Takes back what a program leaves in the checkout, if everything was committed before."""
+        clean = not self.dirty(ticket)
+        try:
+            yield
+        finally:
+            if clean and self.dirty(ticket):
+                self._git(self.path(ticket), "reset", "-q", "--hard")
+                self._git(self.path(ticket), "clean", "-fdq")
 
     # ---------------------------------------------------------------------- what is there
 
@@ -183,6 +201,10 @@ class Workspace:
         The new commit has the tree that was checked. If the push gets through and afk dies, the
         next try finds the branch merged.
         """
+        with self.alone:
+            return self._merge(ticket, message)
+
+    def _merge(self, ticket: int, message: str) -> str:
         path = self.path(ticket)
         self.fetch()
         if self.merged(ticket):

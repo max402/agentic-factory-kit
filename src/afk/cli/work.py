@@ -21,9 +21,11 @@ from afk.engine.crew import Crew
 from afk.engine.loop import Loop
 from afk.engine.report import MARK, collect, decision_line, words
 from afk.engine.service import Switches, serve
+from afk.engine.watch import forecast, forecast_words
 from afk.forge.app import SignedIn
-from afk.forge.github import repo_of
+from afk.forge.github import ask_gh, read_issues, repo_of
 from afk.forge.pulls import Pulls
+from afk.forge.sync import import_issues
 from afk.providers.catalog import STEERING
 from afk.workspace.git import Workspace
 
@@ -102,6 +104,15 @@ def _status(desk: Desk) -> None:
     desk.say({"process": pid, "paused": paused, "tickets": waits}, "\n".join(lines))
 
 
+def _watch(desk: Desk) -> None:
+    if desk.project.repo and not desk.args.no_import:
+        import_issues(desk.board, read_issues(desk.project.repo, ask_gh), desk.project.levels)
+    loop, crew = loop_of(desk), Crew(desk.project, load_machine(machine_file()), os.environ)
+    found, tickets = forecast(loop, crew), desk.board.tickets()
+    text = forecast_words(found, desk.name, lambda n: tickets[n].title)
+    desk.say(asdict(found), text or "nothing to do")
+
+
 def _why(desk: Desk) -> None:
     number = desk.number(desk.args.ticket)
     why = loop_of(desk).why(number)
@@ -164,6 +175,8 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     run = command(into, "run", _run, "work on the tickets until `afk stop`")
     run.add_argument("--until-done", action="store_true", help="end when nothing is left to do")
     command(into, "status", _status, "what runs, and why each open ticket is where it is")
+    watch = command(into, "watch", _watch, "what afk would do now; starts and changes nothing")
+    watch.add_argument("--no-import", action="store_true", help="do not read GitHub before")
     why = command(into, "why", _why, "why a ticket is where it is")
     why.add_argument("ticket")
     command(into, "pause", _pause, "finish what runs and start nothing new")

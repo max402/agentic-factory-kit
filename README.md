@@ -2,7 +2,7 @@
 
 Continuous software development by AI agents.
 
-afk is at its beginning. It has the rules for tickets, a local board, and it can start coding agents. The agents do not work on the tickets by themselves yet.
+afk is at its beginning. It takes tickets from an idea to the merge by itself: it works them out, builds, checks, reviews, repairs and merges. That is tried in a practice repository on one machine. Working through pull requests on GitHub is built, but tried only against a made-up GitHub.
 
 ## Set up a project
 
@@ -38,7 +38,24 @@ level = 1               # 1 to 5: which tickets it can do, and whose work it may
 "good first issue" = 1
 ```
 
-The settings under `policy` take effect when agents work on the tickets.
+More settings, all optional:
+
+```toml
+[project]
+base = "main"           # the branch that changes are merged into
+
+[policy]
+public_ok = false       # afk may push to and merge in this public repository
+deploys = false         # a merge into the base branch deploys by itself, so each one waits for you
+
+[paths]
+sensitive = ["login/*"]    # makes a ticket a careful one
+cannot_undo = ["legal/*"]  # the merge waits for you
+
+[checks]
+commands = ["make test"]   # must pass on every commit, run by afk on this machine
+minutes = 30
+```
 
 | Command | What it does |
 |---|---|
@@ -49,6 +66,34 @@ The settings under `policy` take effect when agents work on the tickets.
 | `afk sync --dry-run` | Shows what a copy to GitHub would change. Writing is not built yet |
 
 All of them accept `--json`. The board is one file under `~/.local/share/afk/`, with a daily backup under `~/.local/state/afk/backups/`.
+
+## The loop
+
+```bash
+afk run
+```
+
+It gives every ticket its next step until you stop it. Each ticket has a checkout of its own under `~/.afk/work/`; your own checkout is not touched. Only afk commits, pushes and merges, never with force. If afk or the machine stops in the middle, the next `afk run` ends what is left over and repeats the open steps.
+
+| Command | What it does |
+|---|---|
+| `afk watch` | What afk would do now, and with which agent. Starts nothing |
+| `afk run`, `stop`, `pause`, `resume` | The loop. `pause` lets running agents finish |
+| `afk status`, `afk why SHOP-1` | Where each ticket is, and why |
+| `afk report` | The news since the last session |
+| `afk decisions TEXT`, `afk change 12 "…"` | What afk decided, and how to decide something else |
+| `afk approve 14` | Allows one step that cannot be undone |
+| `afk session` | The instructions for a coding tool that goes through the news with you |
+
+**What waits for you.** afk decides by itself and reports it. Only what cannot be undone waits: a merge that may lose data, release, deploy, or change access or guards, and one that an agent has doubts about. A yes counts for that one change.
+
+**GitHub.** afk needs two GitHub apps of yours, because nobody can approve an own change. They need write access to contents, pull requests and actions, and to workflows if tickets change those. Install both on the repository and put into `machine.toml`:
+
+```toml
+[github]
+writer = { app = "123", key_file = "~/.config/afk/writer.pem" }
+reviewer = { app = "456", key_file = "~/.config/afk/reviewer.pem" }
+```
 
 ## The agents
 

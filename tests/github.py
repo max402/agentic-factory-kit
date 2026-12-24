@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ class FakeGithub:
     runs: list[dict[str, Any]] = field(default_factory=list)
     writes: list[tuple[str, str, str]] = field(default_factory=list)
     lose: set[str] = field(default_factory=set)  # writes whose answer gets lost once
+    die: Callable[[], None] = lambda: None  # called before and after each write
     protected: bool = True  # a merge needs an approval of the newest commit
 
     def git(self, *command: str) -> str:
@@ -47,11 +49,14 @@ class FakeGithub:
         for pattern, name in ROUTES:
             if found := re.fullmatch(pattern, f"{method} {place}"):
                 if method != "GET":
+                    self.die()
                     self.writes.append((app, method, place))
                 got = getattr(self, name)(*found.groups(), app=app, query=query, body=body)
                 if method != "GET" and name in self.lose:
                     self.lose.discard(name)
                     raise GithubAwayError("the answer got lost")
+                if method != "GET":
+                    self.die()
                 return got
         raise AssertionError(f"afk asked for {method} {path}")
 

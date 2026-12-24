@@ -1,4 +1,5 @@
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -94,3 +95,27 @@ def test_hooks_do_not_run(ws: Workspace) -> None:
     build(ws, 1, "b.txt", "1\n")
     ws.push(1)
     assert not list(ws.main.glob("ran-*"))
+
+
+def test_what_the_checks_leave_behind_is_no_part_of_the_change(ws: Workspace) -> None:
+    build(ws, 1, "b.txt", "1\n")
+    with ws.unchanged(1):
+        (ws.path(1) / "report.txt").write_text("made by a test", encoding="utf-8")
+        (ws.path(1) / "a.txt").write_text("changed by a test", encoding="utf-8")
+    assert not ws.dirty(1)
+    (ws.path(1) / "work.txt").write_text("not committed yet", encoding="utf-8")
+    with ws.unchanged(1):
+        pass
+    assert (ws.path(1) / "work.txt").exists()
+
+
+def test_many_at_once(ws: Workspace) -> None:
+    with ThreadPoolExecutor(8) as threads:
+        list(threads.map(lambda n: build(ws, n, f"{n}.txt", "x\n"), range(1, 9)))
+
+        def finish(n: int) -> None:
+            while not ws.merge(n, f"Merge {n}"):
+                ws.bring_up_to_date(n)
+
+        list(threads.map(finish, range(1, 9)))
+    assert git(ws.main, "rev-list", "--count", "--first-parent", "origin/main") == "9"

@@ -59,6 +59,7 @@ LATER = 30.0  # until CI is asked again
 NOBODY = 60.0  # until somebody may have room
 WORDS = {
     Action.WAIT: "checks",
+    Action.SHAPE: "work it out",
     Action.SENIOR_ATTEMPT: "senior attempt",
     Action.ARCHITECT_REVIEW: "architect's review",
     Action.ASK_OWNER: "asks the owner",
@@ -181,6 +182,8 @@ class Loop:
         for number, ticket in tickets.items():
             if ticket.state in FINISHED | {State.PARKED} or ticket.kind is Kind.EPIC:
                 continue
+            if ticket.waiting:
+                continue
             if number in self.running or (number in steps and steps[number].not_before > now):
                 continue
             step = next_step(self.situation(ticket, tickets))
@@ -242,6 +245,8 @@ class Loop:
         """Why the ticket is where it is."""
         tickets = self.board.tickets()
         ticket, step = tickets[number], self.board.steps().get(number)
+        if ticket.waiting:
+            return f"waits: {ticket.waiting}"
         if step and step.logs:
             return f"{WORDS.get(Action(step.action), step.action)} is running"
         if step and step.not_before > self.clock():
@@ -575,7 +580,10 @@ class Loop:
         """The project's checks on this machine first, then CI, if there is one."""
         own = self._checked.get(commit)
         if own is None:
-            own = self.check(path, logs) if self.project.checks else Checked(Ci.NONE)
+            own = Checked(Ci.NONE)
+            if self.project.checks:
+                with self.work.unchanged(ticket.number):
+                    own = self.check(path, logs)
         if not self.forge:
             return own
         number = self.forge.publish(self.work.branch(ticket.number), self._title(ticket), ticket)
@@ -812,14 +820,15 @@ class Loop:
         n, title = ticket.number, self._title(ticket)
         if not self.forge:
             return self.work.merge(n, title)
-        merged = self.work.merged(n)  # before a crash
-        if not merged and not self.work.up_to_date(n):
-            return ""
         number = self.forge.publish(self.work.branch(n), title, ticket)
-        if not merged:
+        if not self.work.merged(n):
             self.forge.tell(number, words)
-        made = self.forge.merge(number, commit, title)
-        self.work.fetch()
+        with self.work.alone:  # GitHub would merge two at once that nobody has tried together
+            self.work.fetch()
+            if not self.work.merged(n) and not self.work.up_to_date(n):  # merged before a crash
+                return ""
+            made = self.forge.merge(number, commit, title)
+            self.work.fetch()
         return made
 
     def _merged(self, n: int, commit: str) -> None:
