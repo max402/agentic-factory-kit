@@ -12,7 +12,7 @@ FAST_MAX_LINES = 80
 
 @dataclass(frozen=True)
 class LaneRules:
-    architect_reviews: bool
+    architect_reviews: bool | None  # None: the project's configuration decides
     senior_attempt: bool  # after the review limit; without it the owner decides
     may_merge_alone: bool  # and does, unless the project's configuration turns it off
 
@@ -21,7 +21,7 @@ LANES: dict[Lane, LaneRules] = {
     # A fast ticket that needs more than one repair or the senior first becomes a standard one,
     # see `planner`.
     Lane.FAST: LaneRules(architect_reviews=False, senior_attempt=True, may_merge_alone=True),
-    Lane.STANDARD: LaneRules(architect_reviews=False, senior_attempt=True, may_merge_alone=True),
+    Lane.STANDARD: LaneRules(architect_reviews=None, senior_attempt=True, may_merge_alone=True),
     Lane.CAREFUL: LaneRules(architect_reviews=True, senior_attempt=False, may_merge_alone=False),
 }
 

@@ -83,7 +83,9 @@ class Situation:
     open_question: str = ""
     # Tries in a row that the environment of CI or QA broke, since the owner's last answer.
     environment_tries: int = 0
-    auto_merge: frozenset[Lane] = AUTO_MERGE  # from the project's configuration
+    # From the project's configuration.
+    auto_merge: frozenset[Lane] = AUTO_MERGE
+    architect_on_standard: bool = True
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,7 @@ def next_step(s: Situation) -> Step:
     rules: tuple[Callable[[Situation], Step | None], ...] = (
         _outside_the_loop,
         _before_the_build,
+        _sent_back,
         _known_repair,
         _ci,
         _accepted,
@@ -159,6 +162,10 @@ def _before_the_build(s: Situation) -> Step | None:
     if s.record.empty_builds >= MAX_EMPTY_BUILDS:
         return _ask(f"{s.record.empty_builds} builds in a row ended without a commit")
     return Step(Action.BUILD, "nothing is built yet")
+
+
+def _sent_back(s: Situation) -> Step | None:
+    return Step(Action.REPAIR, "the owner sent it back") if s.record.sent_back else None
 
 
 def _known_repair(s: Situation) -> Step | None:
@@ -262,9 +269,12 @@ def _after_approval(s: Situation) -> Step | None:
         why = f"{profile} failed on the approved commit"
         return _review_again(s, why, lambda why: _senior(s, why))
     lane = LANES[s.lane]
-    if lane.architect_reviews and r.architect_approved is None:
+    architect = (
+        s.architect_on_standard if lane.architect_reviews is None else lane.architect_reviews
+    )
+    if architect and r.architect_approved is None:
         return Step(Action.ARCHITECT_REVIEW, "approved; the architect looks at it next")
-    if not lane.architect_reviews or r.architect_approved:
+    if not architect or r.architect_approved:
         if lane.may_merge_alone and s.lane in s.auto_merge:
             return Step(Action.MERGE, "approved")
         return _ask("approved; the owner decides about the merge")

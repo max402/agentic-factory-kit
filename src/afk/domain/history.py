@@ -105,7 +105,8 @@ class QaRan:
 
 class Grant(StrEnum):
     GO_ON = "go_on"  # the question is answered, the counters stay
-    FRESH_BUDGET = "fresh_budget"  # the review counters start again
+    FRESH_BUDGET = "fresh_budget"  # the review counters start again, with a review
+    SEND_BACK = "send_back"  # the same, but a repair comes first
     ACCEPT = "accept"  # good enough as it is on this commit
 
 
@@ -130,6 +131,7 @@ class Record:
     repairs_before_review: int = 0
     empty_builds: int = 0  # builds in a row that pushed nothing
     repair_owed: bool = False
+    sent_back: bool = False  # the owner wants a repair; it uses up none of the limits
     verdict: Verdict | None = None  # of the last counted pass
     hold: Reviewed | None = None  # a review since then that used up no pass
     approved: bool = False
@@ -195,11 +197,13 @@ def _new_commit(r: Record, commit: str) -> Record:
 
 
 def _worked(r: Record, event: Worked) -> Record:
-    after = replace(_new_commit(r, event.commit), repair_owed=False)
+    after = replace(_new_commit(r, event.commit), repair_owed=False, sent_back=False)
     if after.architect_approved is False:  # answered in words, so the architect looks again
         after = replace(after, architect_approved=None)
     if not r.commit:
         return replace(after, empty_builds=0 if event.commit else r.empty_builds + 1)
+    if r.sent_back:
+        return after
     if r.passes:
         return replace(after, repairs=r.repairs + 1)
     return replace(after, repairs_before_review=r.repairs_before_review + 1)
@@ -243,10 +247,10 @@ def _qa_ran(r: Record, event: QaRan) -> Record:
 def _answered(r: Record, event: OwnerAnswered) -> Record:
     # An answer is new input, so a hold ends and a fruitless attempt may be tried again.
     held = r.hold if r.hold and r.hold.verdict is Verdict.AWAITING_SENIOR else None
-    r = replace(r, hold=held, empty_builds=0, fruitless_qa={})
+    r = replace(r, hold=held, empty_builds=0, fruitless_qa={}, sent_back=False)
     if event.grant is Grant.ACCEPT:
         return replace(r, accepted=True)
-    if event.grant is Grant.FRESH_BUDGET:
+    if event.grant in (Grant.FRESH_BUDGET, Grant.SEND_BACK):
         return replace(
             r,
             passes=0,
@@ -258,5 +262,6 @@ def _answered(r: Record, event: OwnerAnswered) -> Record:
             hold=None,
             approved=False,
             architect_approved=None,
+            sent_back=event.grant is Grant.SEND_BACK and bool(r.commit),
         )
     return r

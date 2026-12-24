@@ -52,6 +52,7 @@ class World:
     lane: Lane
     profiles: tuple[str, ...]
     auto_merge: frozenset[Lane] = AUTO_MERGE
+    architect: bool = True
     state: State = State.READY
     ci: Ci = Ci.NONE
     history: list[Event] = field(default_factory=list)
@@ -70,6 +71,7 @@ class World:
             self.profiles,
             environment_tries=self.broken,
             auto_merge=self.auto_merge,
+            architect_on_standard=self.architect,
         )
 
     def chance(self, *options: object) -> object:
@@ -142,6 +144,7 @@ class World:
         return got
 
     def on_architect_review(self, _: Step) -> None:
+        assert self.lane is Lane.CAREFUL or (self.lane is Lane.STANDARD and self.architect)
         self.history.append(ArchitectReviewed(bool(self.chance(True, False)), self.head()))
 
     def on_raise_lane(self, _: Step) -> None:
@@ -199,11 +202,16 @@ class World:
     data=st.data(),
     profiles=st.sampled_from([(), ("smoke",), ("smoke", "web")]),
     auto_merge=st.sampled_from([AUTO_MERGE, frozenset({Lane.FAST}), frozenset[Lane]()]),
+    architect=st.booleans(),
 )
 def test_every_ticket_comes_to_an_end_within_its_limits(
-    lane: Lane, data: st.DataObject, profiles: tuple[str, ...], auto_merge: frozenset[Lane]
+    lane: Lane,
+    data: st.DataObject,
+    profiles: tuple[str, ...],
+    auto_merge: frozenset[Lane],
+    architect: bool,
 ) -> None:
-    world = World(data.draw, lane, profiles, auto_merge)
+    world = World(data.draw, lane, profiles, auto_merge, architect)
     for _ in range(ENOUGH):
         step = next_step(world.situation())
         if step.action is Action.NOTHING:
@@ -221,5 +229,6 @@ def test_every_ticket_comes_to_an_end_within_its_limits(
         if lane is Lane.CAREFUL:
             assert not world.done[Action.SENIOR_ATTEMPT]
         if world.lane is Lane.FAST:
-            assert world.done[Action.REPAIR] <= 1 + world.answers
+            # After each answer the owner may have sent it back, and then it has its one repair again.
+            assert world.done[Action.REPAIR] <= 1 + 2 * world.answers
     assert world.state in FINISHED

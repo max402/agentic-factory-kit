@@ -2,25 +2,28 @@ import pytest
 
 from afk.domain.staffing import Candidate, reviewers
 
-SMALL = Candidate("small", 1)
-MIDDLE = Candidate("middle", 2, "high")
-STRONG = Candidate("strong", 3, "low")
-STRONG_TOO = Candidate("strong-too", 3, "high")
-POOL = (STRONG_TOO, SMALL, MIDDLE, STRONG)
+SMALL = Candidate("small", "model-a", 1)
+MIDDLE = Candidate("middle", "model-b", 2, "high")
+STRONG = Candidate("strong", "model-c", 3, "low")
+STRONG_HARDER = Candidate("strong-harder", "model-c", 3, "high")
+OTHER_STRONG = Candidate("other-strong", "model-d", 3)
+POOL = (STRONG_HARDER, SMALL, MIDDLE, STRONG)
 
 
 @pytest.mark.parametrize(
     ("authors", "expected"),
     [
-        ([0], [STRONG_TOO, SMALL, MIDDLE, STRONG]),
-        ([1], [STRONG_TOO, MIDDLE, STRONG]),
-        ([2], [STRONG_TOO, STRONG]),
-        ([1, 2, 1], [STRONG_TOO, STRONG]),
-        ([1, 3], []),
+        ([SMALL], [STRONG_HARDER, MIDDLE, STRONG]),
+        ([MIDDLE], [STRONG_HARDER, STRONG]),
+        ([SMALL, MIDDLE, SMALL], [STRONG_HARDER, STRONG]),
+        ([OTHER_STRONG], [STRONG_HARDER, STRONG]),
+        # More effort does not make it another model.
+        ([SMALL, STRONG], []),
+        ([OTHER_STRONG, STRONG], []),
     ],
 )
-def test_only_stronger_ones_review_and_the_pool_keeps_its_order(
-    authors: list[int], expected: list[Candidate]
+def test_stronger_ones_review_or_another_model_of_the_same_level(
+    authors: list[Candidate], expected: list[Candidate]
 ) -> None:
     assert reviewers(POOL, authors) == expected
 

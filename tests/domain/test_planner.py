@@ -246,9 +246,38 @@ def test_a_scope_hold_asks_the_owner() -> None:
 
 
 def test_an_approval_leads_to_the_merge() -> None:
-    assert step(*APPROVED).action is Action.MERGE
-    assert step(*APPROVED, BranchMoved("h2", same_change=True)).action is Action.MERGE
+    assert step(*APPROVED, lane=Lane.FAST).action is Action.MERGE
+    moved = BranchMoved("h2", same_change=True)
+    assert step(*APPROVED, moved, lane=Lane.FAST).action is Action.MERGE
     assert step(*APPROVED, BranchMoved("h2", same_change=False)).action is Action.REVIEW
+
+
+def test_the_architect_looks_at_standard_tickets_unless_the_project_turns_it_off() -> None:
+    assert step(*APPROVED).action is Action.ARCHITECT_REVIEW
+    looked = ArchitectReviewed(approved=True, commit="h1")
+    assert step(*APPROVED, looked).action is Action.MERGE
+
+    def without(lane: Lane) -> Action:
+        s = Situation(State.CHECKING, lane, add_up(APPROVED), Ci.GREEN, architect_on_standard=False)
+        return next_step(s).action
+
+    assert without(Lane.STANDARD) is Action.MERGE
+    assert without(Lane.CAREFUL) is Action.ARCHITECT_REVIEW
+
+
+@pytest.mark.parametrize("ci", list(Ci))
+def test_a_ticket_that_is_sent_back_gets_a_repair_first_and_a_fresh_budget(ci: Ci) -> None:
+    sent = (*REPAIRED_2, Reviewed(Verdict.OWNER, "h3"), OwnerAnswered(Grant.SEND_BACK))
+    assert step(*sent, ci=ci).action is Action.REPAIR
+    # That repair uses up nothing, with or without a new commit.
+    for commit in ("h4", ""):
+        after = add_up((*sent, Worked(commit)))
+        assert (after.passes, after.repairs, after.repairs_before_review) == (0, 0, 0)
+        assert step(*sent, Worked(commit)).action is Action.REVIEW
+    # The owner's next answer replaces this one, and nothing is sent back before it is built.
+    assert step(*sent, OwnerAnswered(Grant.ACCEPT)).action is Action.MERGE
+    empty = (Worked(), Worked(), OwnerAnswered(Grant.SEND_BACK))
+    assert step(*empty, state=State.READY).action is Action.BUILD
 
 
 def test_the_project_can_turn_merging_alone_off() -> None:
