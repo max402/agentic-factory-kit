@@ -388,6 +388,11 @@ def test_a_split_that_loses_something_is_refused(parts: list[object], wrong: str
         read_shape(json.dumps({"parts": parts}), ["AC1"])
 
 
+def test_invented_numbers_do_no_harm_where_there_were_no_criteria() -> None:
+    parts = [part("a", criteria=["AC1"]), part("b", 1, criteria=["AC1"])]
+    assert [p.criteria for p in read_shape(json.dumps({"parts": parts})).parts] == [(), ()]
+
+
 def test_a_ticket_that_waits_for_something_is_left_alone(board: Board, tmp_path: Path) -> None:
     n = board.add(ticket(1, waiting="for the new phone"), "me")
     outside = Outside(luck_of(1))

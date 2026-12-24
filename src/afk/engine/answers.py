@@ -197,7 +197,7 @@ def _read_parts(data: Mapping[str, Any], criteria: Sequence[str]) -> Shaped:
                 str(p["title"]).strip(),
                 str(p["story"]).strip(),
                 tuple(int(a) - 1 for a in p.get("after") or ()),
-                tuple(str(c) for c in p.get("takes_over") or ()),
+                tuple(str(c) for c in p.get("takes_over") or ()) if criteria else (),
             )
             for p in data["parts"]
         )
