@@ -177,6 +177,14 @@ class Workspace:
         now = self.head(ticket)
         return now if now != before else ""
 
+    def conflicts(self, ticket: int) -> bool:
+        """Whether the newest base branch cannot be merged into the ticket's. Changes nothing."""
+        both = (self.remote_base, self.branch(ticket))
+        done = self._run(self.path(ticket), ("merge-tree", "--write-tree", *both))
+        if done.returncode > 1:
+            raise GitError(done.stderr.strip()[:500])
+        return done.returncode == 1
+
     def bring_up_to_date(self, ticket: int, *, keep_conflict: bool = False) -> str:
         """Merges the base branch into the ticket's. Empty: they conflict.
 

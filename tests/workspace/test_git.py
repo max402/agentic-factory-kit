@@ -119,3 +119,14 @@ def test_many_at_once(ws: Workspace) -> None:
 
         list(threads.map(finish, range(1, 9)))
     assert git(ws.main, "rev-list", "--count", "--first-parent", "origin/main") == "9"
+
+
+def test_a_conflict_is_seen_without_a_change(ws: Workspace) -> None:
+    mine = build(ws, 1, "a.txt", "mine\n")
+    build(ws, 2, "b.txt", "other\n")
+    (ws.main / "a.txt").write_text("another\n", encoding="utf-8")
+    git(ws.main, "commit", "-qam", "Another")
+    git(ws.main, "push", "-q", "origin", "HEAD:main")
+    ws.fetch()
+    assert (ws.conflicts(1), ws.conflicts(2)) == (True, False)
+    assert ws.head(1) == mine

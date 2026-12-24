@@ -158,6 +158,8 @@ class FakeGithub:
         if not self.workflows:
             return {"workflow_runs": []}
         mine = [r for r in self.runs if r["commit"] == commit]
+        if not mine and self.in_conflict(commit):
+            return {"workflow_runs": []}  # GitHub has no merge commit to run them on
         if not mine:
             result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
             mine = [
@@ -173,6 +175,10 @@ class FakeGithub:
             run["status"] = "completed" if ended else "in_progress"
             run["conclusion"] = run["result"] if ended else None
         return {"workflow_runs": mine}
+
+    def in_conflict(self, commit: str) -> bool:
+        both = ["git", "-C", str(self.origin), "merge-tree", "--write-tree", "main", commit]
+        return subprocess.run(both, check=False, capture_output=True).returncode == 1
 
     def jobs(self, run: str, **_: object) -> object:
         result = self.runs[int(run) - 1]["result"]

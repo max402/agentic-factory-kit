@@ -127,6 +127,10 @@ class Away(RuntimeError):
     """Something outside cannot be reached. No fault of the ticket."""
 
 
+class Conflict(RuntimeError):
+    """The base branch has moved, and the change does not fit any more."""
+
+
 class Later(RuntimeError):
     """Nothing is wrong, the answer is only not there yet."""
 
@@ -618,7 +622,10 @@ class Loop:
         def work() -> Apply:
             path = self.work.prepare(n)
             change = self.work.change(n)
-            got = self._judge(ticket, commit, path, logs)
+            try:
+                got = self._judge(ticket, commit, path, logs)
+            except Conflict:
+                return lambda: self._moved(n, "")
             risk = why_not_merge(change.files, [], (*self.project.cannot_undo, *self.guarded))
             lane, why = lane_for_change(
                 ticket.lane, change.files, change.lines, self.project.sensitive
@@ -651,6 +658,10 @@ class Loop:
             return own
         self._checked[commit] = own
         ci, said = self.forge.ci(commit)
+        if ci is Ci.PENDING and self.work.conflicts(ticket.number):
+            # GitHub starts no CI for it, and it has to be settled before the merge anyway.
+            self._checked.pop(commit, None)
+            raise Conflict
         if ci is Ci.PENDING:
             raise Later(f"CI is running for pull request {number}")
         self._checked.pop(commit, None)

@@ -232,3 +232,27 @@ def test_private_texts_are_held_back(world: World) -> None:
     (pull,) = world.github.pulls
     assert "jane" not in pull["title"] + pull["body"]
     assert "held back" in pull["body"]
+
+
+def test_a_conflict_before_ci_has_started_is_settled(world: World) -> None:
+    """Seen for real: GitHub starts no CI for such a pull request, so afk waited forever."""
+    main, conflicts = world.work.main, []
+
+    def files(path: Path, n: int) -> None:
+        shared = path / "shared.txt"
+        if shared.exists():
+            conflicts.append("<<<<<<<" in shared.read_text(encoding="utf-8"))
+        shared.write_text(f"mine {n}\n", encoding="utf-8")
+        if n == 1:  # while the developer works, somebody else merges
+            (main / "shared.txt").write_text("another\n", encoding="utf-8")
+            git(main, "add", "shared.txt")
+            git(main, "commit", "-qm", "Another")
+            git(main, "push", "-q", "origin", "HEAD:main")
+
+    world.team.files = files
+    n = world.add(1)
+    world.run()
+    assert world.board.ticket(n).state is State.DONE
+    assert conflicts == [True]
+    assert world.now < 600
+    assert len(world.github.pulls) == 1
