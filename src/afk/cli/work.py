@@ -4,7 +4,7 @@ import argparse
 import os
 import time
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
@@ -14,13 +14,17 @@ from afk.board.store import Board
 from afk.config.machine import load_machine, machine_file, state_folder
 from afk.config.project import ConfigError, Places, Project, main_checkout
 from afk.domain.lifecycle import FINISHED, State
-from afk.domain.undo import Place
+from afk.domain.undo import Act, Place, why_not
 from afk.engine import owner
 from afk.engine.checks import has_room, run_checks
 from afk.engine.crew import Crew
 from afk.engine.loop import Loop
 from afk.engine.report import MARK, collect, decision_line, words
 from afk.engine.service import Switches, serve
+from afk.forge.app import SignedIn
+from afk.forge.github import repo_of
+from afk.forge.pulls import Pulls
+from afk.providers.catalog import STEERING
 from afk.workspace.git import Workspace
 
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
@@ -41,14 +45,21 @@ class Desk(Protocol):
 def loop_of(desk: Desk) -> Loop:
     project, machine = desk.project, load_machine(machine_file())
     main, folder = main_checkout(desk.args.project), Places.of(project.key).work
+    work, pulls = Workspace(main, folder, project.base), None
+    if project.repo and machine.writer and machine.reviewer:
+        writer = SignedIn(machine.writer, project.repo)
+        pulls = Pulls(project.repo, project.base, writer, SignedIn(machine.reviewer, project.repo))
+        work = replace(work, login=writer.git_login)
     return Loop(
         desk.board,
         Crew(project, machine, os.environ),
-        Workspace(main, folder, project.base),
+        work,
         _state(desk) / "runs",
         partial(run_checks, project, machine, os.environ),
-        # Without a repository on GitHub nothing gets public.
+        # Without a repository on GitHub nothing gets public. With one, `run` looks.
         Place(bool(project.repo), project.public_ok, project.deploys),
+        forge=pulls,
+        guarded=STEERING,
         say=lambda text: print(time.strftime("%H:%M:%S"), text, flush=True),
         has_room=lambda: has_room(folder, LEAST_ROOM),
     )
@@ -60,10 +71,16 @@ def _state(desk: Desk) -> Path:
 
 def _run(desk: Desk) -> int:
     loop = loop_of(desk)
-    if desk.project.repo or not loop.work.is_practice():
+    if isinstance(loop.forge, Pulls):
+        if repo_of(loop.work.main) != desk.project.repo:
+            raise ConfigError(f"the origin of this checkout is not {desk.project.repo}")
+        loop.place = replace(loop.place, public=loop.forge.is_public())
+        if why := why_not(Act.PUSH_BRANCH, loop.place):
+            raise ConfigError(f"{why}. If afk may work there, set policy.public_ok to true")
+    elif not loop.work.is_practice():
         raise ConfigError(
-            "afk cannot work through GitHub yet. It needs a project without `repo`"
-            " whose origin is a folder on this machine"
+            "afk has no way to GitHub: set project.repo, and the two apps under [github]"
+            f" in {machine_file()}"
         )
     if serve(loop, Switches(_state(desk)), until_done=desk.args.until_done):
         return 0

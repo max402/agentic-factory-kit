@@ -131,9 +131,10 @@ End your answer with this JSON object:
 def shape(ticket: str, wrong: str) -> str:
     again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
     return f"""Turn this wish into a ticket that a developer can build without asking. Look at the
-code in the current folder first. Keep what the ticket already says, and the owner's words above all.
+code in the current folder first. Keep what the ticket already says, the owner's words above all.
 Where something is open, choose the simplest thing that serves the goal and list it under
-`decisions`; choose nothing where the owner has spoken.
+`decisions`, but only what users of the product notice, 3 at most. Settle technical details in the
+criteria without listing them. Choose nothing where the owner has spoken.
 {again}
 - `story`: who wants what, and why.
 - `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:

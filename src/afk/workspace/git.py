@@ -5,18 +5,30 @@ branch is merged into the ticket's branch, and a merge that has already happened
 """
 
 import os
+import re
 import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 NAME, MAIL = "afk", "afk@localhost"
+REMOTE = ("fetch", "push")
 MOST_LINES = 4000  # of a diff that an agent gets to read at once
 
 
 class GitError(RuntimeError):
     pass
+
+
+class RemoteAwayError(GitError, ConnectionError):
+    """The remote cannot be reached. Later it may."""
+
+
+_AWAY = re.compile(
+    r"could not resolve|unable to access|connection|timed out|could not read from remote|hung up",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -31,6 +43,8 @@ class Workspace:
     main: Path  # the owner's checkout; only its git data is used
     folder: Path  # one checkout for each ticket below it
     base: str = "main"
+    # Settings for git that carry a sign-in, new for each call because it runs out.
+    login: Callable[[], Mapping[str, str]] = dict
 
     def path(self, ticket: int) -> Path:
         return self.folder / str(ticket)
@@ -190,7 +204,9 @@ class Workspace:
     def _git(self, folder: Path, *command: str) -> str:
         done = self._run(folder, command)
         if done.returncode:
-            raise GitError(f"git {command[0]}: {done.stderr.strip()[:500]}")
+            why = f"git {command[0]}: {done.stderr.strip()[:500]}"
+            away = command[0] in REMOTE and _AWAY.search(done.stderr)
+            raise RemoteAwayError(why) if away else GitError(why)
         return done.stdout.strip("\n")
 
     def _ask(self, folder: Path, *command: str) -> str:
@@ -198,8 +214,7 @@ class Workspace:
         done = self._run(folder, command)
         return "" if done.returncode else done.stdout.strip()
 
-    @staticmethod
-    def _run(folder: Path, command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+    def _run(self, folder: Path, command: Sequence[str]) -> subprocess.CompletedProcess[str]:
         safe = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
         plain = ("-c", "commit.gpgSign=false", "-c", "core.quotePath=false")
         return subprocess.run(
@@ -209,15 +224,19 @@ class Workspace:
             text=True,
             errors="replace",
             stdin=subprocess.DEVNULL,
-            env=_env(os.environ),
+            env=_env(os.environ, self.login() if command[0] in REMOTE else {}),
             cwd=folder,
         )
 
 
-def _env(parent: Mapping[str, str]) -> dict[str, str]:
+def _env(parent: Mapping[str, str], settings: Mapping[str, str]) -> dict[str, str]:
     kept = {k: v for k, v in parent.items() if not k.startswith("GIT_")}
     who = {f"GIT_{r}_{k}": v for r in ("AUTHOR", "COMMITTER") for k, v in _WHO}
-    return kept | who | {"GIT_TERMINAL_PROMPT": "0"}
+    # Through the environment, because everybody on this machine can read a command line.
+    given = {"GIT_CONFIG_COUNT": str(len(settings))} if settings else {}
+    for n, (key, value) in enumerate(settings.items()):
+        given |= {f"GIT_CONFIG_KEY_{n}": key, f"GIT_CONFIG_VALUE_{n}": value}
+    return kept | who | given | {"GIT_TERMINAL_PROMPT": "0"}
 
 
 _WHO = (("NAME", NAME), ("EMAIL", MAIL))

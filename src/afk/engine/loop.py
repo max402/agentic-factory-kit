@@ -16,7 +16,8 @@ from threading import Event as Signal
 from typing import Protocol
 
 from afk.board.form import from_data
-from afk.board.store import Board, Decision, Entry, OpenStep
+from afk.board.history import event_from_data
+from afk.board.store import HISTORY, Board, Decision, Entry, OpenStep
 from afk.config.project import Project
 from afk.domain.history import (
     AfkDecided,
@@ -37,7 +38,7 @@ from afk.domain.lifecycle import FINISHED, Role, State, after_work
 from afk.domain.planner import Action, Situation, Step, Waiting, next_step, senior_available
 from afk.domain.priority import open_blockers, queue_key, settle_priorities
 from afk.domain.proofs import required_profiles
-from afk.domain.review import Status, Verdict, blocks_anyway, dropped_causes, judge
+from afk.domain.review import Status, Verdict, Word, blocks_anyway, dropped_causes, judge
 from afk.domain.review import answer_problems as problems_of
 from afk.domain.staffing import Candidate, independent
 from afk.domain.tickets import Kind, Lane, Method, Ticket
@@ -54,6 +55,7 @@ CHECKED = "checked"  # board events that are no part of the history
 RAN = "ran"
 MERGED = "merged"
 AWAY = (60, 300, 900, 3600)  # seconds until the next try when something cannot be reached
+LATER = 30.0  # until CI is asked again
 NOBODY = 60.0  # until somebody may have room
 WORDS = {
     Action.WAIT: "checks",
@@ -75,6 +77,7 @@ CLOSENESS = [
     Action.VERIFY, Action.MERGE, Action.WAIT, Action.SENIOR_ATTEMPT, Action.REPAIR,
     Action.ARCHITECT_REVIEW, Action.REVIEW, Action.DECIDE, Action.BUILD, Action.SHAPE,
 ]  # fmt: skip
+HOLDS = {Verdict.SCOPE_HOLD, Verdict.EVIDENCE_HOLD, Verdict.AWAITING_SENIOR}
 OPEN = {State.BUILDING, State.CHECKING, State.REVIEWING, State.REPAIRING, State.MERGING}
 
 Apply = Callable[[], None]  # writes the result to the board
@@ -87,12 +90,25 @@ class Starter(Protocol):
     def start(self, task: Task, picked: Callable[[], None] = ...) -> Done: ...
 
 
+class Forge(Protocol):
+    """Where pull requests are. Without one, afk merges in git alone."""
+
+    def publish(self, branch: str, name: str, ticket: Ticket) -> int: ...
+    def tell(self, number: int, words: Sequence[Word]) -> None: ...
+    def ci(self, commit: str) -> tuple[Ci, str]: ...
+    def merge(self, number: int, commit: str, title: str) -> str: ...
+
+
 class NothingCame(RuntimeError):
     """A run ended without anything to use."""
 
 
 class Away(RuntimeError):
     """Something outside cannot be reached. No fault of the ticket."""
+
+
+class Later(RuntimeError):
+    """Nothing is wrong, the answer is only not there yet."""
 
 
 @dataclass
@@ -105,16 +121,24 @@ class Loop:
     place: Place = field(default_factory=Place)
     clock: Callable[[], float] = time.time
     say: Callable[[str], None] = print
+    forge: Forge | None = None
+    guarded: tuple[str, ...] = ()  # more path patterns whose merge waits for the owner
     has_room: Callable[[], bool] = lambda: True  # on the disk, for one more checkout
     pool: ThreadPoolExecutor | None = None  # None: one after the other, for tests
     running: dict[int, Future[Apply]] = field(default_factory=dict)
     _turn: Signal | None = None
     _no_place: set[int] = field(default_factory=set)
+    _stale: set[int] = field(default_factory=set)  # asked about before the base branch moved
+    _checked: dict[str, Checked] = field(default_factory=dict)  # by commit, while CI runs
     _said: dict[int, str] = field(default_factory=dict)
 
     @property
     def project(self) -> Project:
         return self.crew.project
+
+    @property
+    def has_checks(self) -> bool:
+        return bool(self.project.checks or self.forge)
 
     def name(self, number: int) -> str:
         return f"{self.project.key}-{number}"
@@ -123,6 +147,7 @@ class Loop:
 
     def recover(self) -> None:
         """What a loop that died has left: its programs are ended, its steps start again."""
+        self._stale = {d.ticket for d in self.board.decisions() if d.ticket and self._waits(d)}
         for step in self.board.steps().values():
             if step.logs:
                 end_left_over(Path(step.logs))
@@ -172,9 +197,9 @@ class Loop:
 
     def starts(self, ticket: Ticket, step: Step, tickets: Mapping[int, Ticket]) -> bool:
         if step.action is Action.WAIT:
-            return step.waiting in (Waiting.CI, Waiting.ENVIRONMENT) and bool(self.project.checks)
+            return step.waiting in (Waiting.CI, Waiting.ENVIRONMENT) and self.has_checks
         if step.action is Action.ASK_OWNER:
-            return not self._is_asked(ticket, step)
+            return ticket.number in self._stale or not self._is_asked(ticket, step)
         if step.action is Action.SHAPE:
             # An idea stays one until somebody wants it.
             return ticket.state is State.SHAPING and self.has_room()
@@ -197,7 +222,7 @@ class Loop:
         record = add_up(self.board.history(ticket.number))
         last = _last(events, CHECKED)
         fresh = last if last and last["commit"] == record.commit else None
-        ci = Ci(str(fresh["ci"])) if fresh else Ci.PENDING if self.project.checks else Ci.NONE
+        ci = Ci(str(fresh["ci"])) if fresh else Ci.PENDING if self.has_checks else Ci.NONE
         said = {e.detail["role"]: Undo(str(e.detail["undo"])) for e in events if "undo" in e.detail}
         risk = why_not(Act.MERGE, self.place) or str((last or {}).get("risk") or "")
         return Situation(
@@ -240,7 +265,6 @@ class Loop:
         at_once = {
             Action.RAISE_LANE: self._raise_lane,
             Action.PARK: self._park,
-            Action.ASK_OWNER: self._ask,
             Action.VERIFY: self._finish,
         }
         try:
@@ -287,6 +311,8 @@ class Loop:
             return self._shape(ticket, logs)
         if step.action is Action.DECIDE:
             return self._decide(ticket, step, logs, tries)
+        if step.action is Action.ASK_OWNER:
+            return self._bring_and_ask(ticket, step)
         if step.action is Action.MERGE:
             return self._merge(ticket, s)
         return self._check(ticket, s, logs)
@@ -311,7 +337,10 @@ class Loop:
         if isinstance(error, Nobody):
             wait = NOBODY
             self._no_place.add(number)
-        elif isinstance(error, Away):
+        elif isinstance(error, Later):
+            self.board.put_step(OpenStep(number, action, "", tries, now + LATER, str(error)))
+            return
+        elif isinstance(error, (Away, ConnectionError)):
             # Counted by the events, so that it does not use up the tries.
             events = self.board.events(number)
             in_a_row = 0
@@ -359,10 +388,39 @@ class Loop:
         self.board.move(ticket.number, State.PARKED, WHO, step.reason)
         self.say(f"{self.name(ticket.number)}: parked, {step.reason}")
 
+    @staticmethod
+    def _waits(d: Decision) -> bool:
+        return d.state == "waiting"
+
+    def _bring_and_ask(self, ticket: Ticket, step: Step) -> Work:
+        """The newest base branch first, because a yes counts for one commit only."""
+        n = ticket.number
+        self._stale.discard(n)
+
+        def work() -> Apply:
+            self.work.prepare(n)
+            if self.work.up_to_date(n):
+                return lambda: self._ask(self.board.ticket(n), step)
+            commit = self.work.bring_up_to_date(n)
+            if commit:
+                self.work.push(n)
+            return lambda: self._moved(n, commit)
+
+        return work
+
+    def _same_change(self, number: int, since: str) -> bool:
+        """Only the base branch was merged in after this commit."""
+        for event in reversed(self.board.history(number)):
+            if isinstance(event, (Worked, SeniorMoved, BranchMoved)) and event.commit == since:
+                return True
+            if isinstance(event, (Worked, SeniorMoved, BaseConflict)):
+                return False
+        return False
+
     def _is_asked(self, ticket: Ticket, step: Step) -> bool:
         commit = add_up(self.board.history(ticket.number)).commit
         return any(
-            d.state == "waiting"
+            self._waits(d)
             and (d.ticket, d.commit, d.question) == (ticket.number, commit, step.reason)
             for d in self.board.decisions()
         )
@@ -371,7 +429,12 @@ class Loop:
         """The step waits, nothing else does."""
         commit = add_up(self.board.history(ticket.number)).commit
         for old in self.board.decisions():
-            if old.ticket == ticket.number and old.state == "waiting":  # for an older commit
+            if old.ticket != ticket.number or not self._waits(old):
+                continue
+            if old.question == step.reason and self._same_change(ticket.number, old.commit):
+                self.board.put_decision(replace(old, commit=commit))
+                return
+            if old.commit != commit or old.question != step.reason:
                 self.board.put_decision(replace(old, state="changed", why="asked again"))
         question = Decision(
             step.reason, "", "only the owner can decide this", ticket.number,
@@ -430,6 +493,7 @@ class Loop:
         strongest = max((c.level for c in pool), default=1)
         level = max(ticket.level or 1, strongest if tries else 1)  # after a failure a stronger one
         events = self.board.events(n)
+        words = self._words(events, "")
         findings, output = _to_settle(events), _failed_output(events, s.record.commit)
         turn = self._next_turn()
 
@@ -450,6 +514,7 @@ class Loop:
                 if step.action is Action.BUILD:
                     prompt = prompts.build(text, left_over=left_over)
                 else:
+                    self._tell(ticket, words)
                     prompt = prompts.repair(
                         text, step.reason, findings, output, conflict=s.record.conflict
                     )
@@ -488,8 +553,8 @@ class Loop:
         def work() -> Apply:
             path = self.work.prepare(n)
             change = self.work.change(n)
-            got = self.check(path, logs)
-            risk = why_not_merge(change.files, [], self.project.cannot_undo)
+            got = self._judge(ticket, commit, path, logs)
+            risk = why_not_merge(change.files, [], (*self.project.cannot_undo, *self.guarded))
             lane, why = lane_for_change(
                 ticket.lane, change.files, change.lines, self.project.sensitive
             )
@@ -505,6 +570,51 @@ class Loop:
             return apply
 
         return work
+
+    def _judge(self, ticket: Ticket, commit: str, path: Path, logs: Path) -> Checked:
+        """The project's checks on this machine first, then CI, if there is one."""
+        own = self._checked.get(commit)
+        if own is None:
+            own = self.check(path, logs) if self.project.checks else Checked(Ci.NONE)
+        if not self.forge:
+            return own
+        number = self.forge.publish(self.work.branch(ticket.number), self._title(ticket), ticket)
+        if own.ci not in {Ci.GREEN, Ci.NONE}:
+            return own
+        self._checked[commit] = own
+        ci, said = self.forge.ci(commit)
+        if ci is Ci.PENDING:
+            raise Later(f"CI is running for pull request {number}")
+        self._checked.pop(commit, None)
+        both = "\n".join(x for x in (own.output, said) if x)
+        return Checked(own.ci if ci is Ci.NONE else ci, both)
+
+    def _title(self, ticket: Ticket) -> str:
+        return f"{self.name(ticket.number)}: {ticket.title}"
+
+    def _tell(self, ticket: Ticket, words: Sequence[Word]) -> None:
+        if self.forge and words:
+            branch = self.work.branch(ticket.number)
+            self.forge.tell(self.forge.publish(branch, self._title(ticket), ticket), words)
+
+    def _words(self, events: Sequence[Entry], commit: str) -> list[Word]:
+        """All reviews so far, and one for `commit` if only the base branch came in after them."""
+        out = []
+        for i, e in enumerate(events):
+            if e.what != HISTORY or not isinstance(e.detail["event"], dict):
+                continue
+            event = event_from_data(e.detail["event"])
+            text = "\n".join([e.why, *(f"- {s}" for s in _texts(e.detail.get("settle")))]).strip()
+            if isinstance(event, ArchitectReviewed):
+                said = text or "The design fits."
+                out.append(Word(f"{e.ticket}-{i}", event.commit, event.approved, said))
+            elif isinstance(event, Reviewed) and event.verdict not in HOLDS:
+                good = event.verdict is Verdict.APPROVED
+                out.append(Word(f"{e.ticket}-{i}", event.commit, good, text))
+        if commit and out and out[-1].commit != commit:
+            said = "The approved change with the newest base branch."
+            out.append(Word(f"{events[0].ticket}-{commit[:12]}", commit, True, said))  # noqa: FBT003
+        return out
 
     def _authors(self, events: Sequence[Entry]) -> tuple[Candidate, ...]:
         wrote = {Role.DEV.value, Role.SENIOR_DEV.value}
@@ -678,24 +788,43 @@ class Loop:
         n = ticket.number
         if why := why_not(Act.MERGE, self.place):
             assert s.record.allowed, why  # noqa: S101  the planner has asked
+        commit, words = s.record.commit, self._words(self.board.events(n), s.record.commit)
 
         def work() -> Apply:
             self.work.prepare(n)
             if self.work.head(n) != s.record.commit and not self.work.merged(n):
                 # afk died after it had brought the branch up to date.
                 return lambda: self._moved(n, self.work.head(n))
-            made = self.work.merge(n, f"{self.name(n)}: {ticket.title}")
+            made = self._merge_it(ticket, commit, words)
             if made:
                 return lambda: self._merged(n, made)
-            commit = self.work.bring_up_to_date(n)
-            if commit:
+            new = self.work.bring_up_to_date(n)
+            if new == commit:
+                raise Later("GitHub does not know the newest commit yet")
+            if new:
                 self.work.push(n)
-            return lambda: self._moved(n, commit)
+            return lambda: self._moved(n, new)
 
         return work
 
+    def _merge_it(self, ticket: Ticket, commit: str, words: Sequence[Word]) -> str:
+        """The commit in the base branch. Empty: the base branch has moved."""
+        n, title = ticket.number, self._title(ticket)
+        if not self.forge:
+            return self.work.merge(n, title)
+        merged = self.work.merged(n)  # before a crash
+        if not merged and not self.work.up_to_date(n):
+            return ""
+        number = self.forge.publish(self.work.branch(n), title, ticket)
+        if not merged:
+            self.forge.tell(number, words)
+        made = self.forge.merge(number, commit, title)
+        self.work.fetch()
+        return made
+
     def _merged(self, n: int, commit: str) -> None:
         self.board.note(n, WHO, MERGED, "", {"commit": commit})
+        self._stale = {d.ticket for d in self.board.decisions() if d.ticket and self._waits(d)}
         self.board.move(n, State.VERIFYING, WHO, f"merged as {commit[:10]}")
 
     def _moved(self, n: int, commit: str) -> None:
@@ -724,6 +853,10 @@ def _findings(events: Sequence[Entry]) -> dict[str, str]:
 def _to_settle(events: Sequence[Entry]) -> list[str]:
     """What the newest review, architect or decision wants changed."""
     found = next((e.detail["settle"] for e in reversed(events) if "settle" in e.detail), [])
+    return _texts(found)
+
+
+def _texts(found: object) -> list[str]:
     return [str(f) for f in found] if isinstance(found, list) else []
 
 

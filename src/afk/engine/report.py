@@ -73,8 +73,13 @@ def words(r: Report, name: Callable[[int], str]) -> str:
 
 
 def decision_line(d: Decision, name: Callable[[int], str]) -> str:
-    where = f" ({name(d.ticket)})" if d.ticket else ""
-    chosen = f" Chosen: {d.chosen}, because {d.why}." if d.chosen else ""
-    options = f" Options: {'; '.join(d.options)}." if d.options else ""
-    undo = f" To undo it: {d.undo}." if d.undo else ""
-    return f"{d.number}  {d.question}{where}.{chosen}{options}{undo}"
+    parts = [f"{d.question.rstrip('.')}{f' ({name(d.ticket)})' if d.ticket else ''}"]
+    if d.chosen:
+        parts.append(f"Chosen: {d.chosen}")
+    if d.why and d.state != "waiting":
+        parts.append(f"Why: {d.why}")
+    if d.options:
+        parts.append(f"Options: {'; '.join(d.options)}")
+    if d.undo:
+        parts.append(f"To undo it: {d.undo}")
+    return f"{d.number}  " + " | ".join(parts)

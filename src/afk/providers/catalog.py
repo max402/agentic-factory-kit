@@ -38,6 +38,10 @@ WANTED: Mapping[Role, Sequence[tuple[int, str]]] = {
 }
 
 
+# Folders with which a tool is steered. A change there may loosen a guard, so its merge waits.
+STEERING = (".claude/*", "*/.claude/*", ".codex/*", ".grok/*", ".mcp.json")
+
+
 def tool_of(provider: Provider) -> Tool:
     if provider.tool not in TOOLS:
         raise ToolError(f"{provider.name}: unknown tool {provider.tool}; there is {_or(TOOLS)}")

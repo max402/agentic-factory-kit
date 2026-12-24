@@ -79,6 +79,15 @@ class Outside:
     def merged(self, n: int) -> bool:
         return n in self.merged_at
 
+    def up_to_date(self, n: int) -> bool:
+        return self.seen[n] == self.base
+
+    def fetch(self) -> None: ...
+
+    @staticmethod
+    def branch(n: int) -> str:
+        return f"afk/{n}"
+
     def change(self, n: int, since: str = "") -> Change:  # noqa: ARG002
         name = "db/migrations/1.sql" if n in self.risky else f"src/{n}.py"
         return Change({name: "DROP TABLE a;" if n in self.risky else "x = 1"}, 1, "diff")
@@ -158,9 +167,9 @@ class Outside:
         if task.role is Role.ANALYST and "Turn this wish" in task.prompt:
             proof = {"method": "ci", "name": "test_wish"}
             criteria: list[object] = [{"id": "AC1", "text": "It is so.", "proof": proof}]
-            shaped = to_data(ticket(9)) | {"criteria": [] if bad else criteria}
-            choice = {"question": "Which colour?", "chosen": "red", "why": "it is plain"}
-            return {name: shaped[name] for name in SHAPED} | {"decisions": [choice]}
+            shaped = {**to_data(ticket(9)), "criteria": [] if bad else criteria}
+            made = {"question": "Which colour?", "chosen": "red", "why": "it is plain"}
+            return {name: shaped[name] for name in SHAPED} | {"decisions": [made]}
         if task.role is Role.ANALYST:
             choice = self.luck.choice(["send_back", "fresh_budget", "drop"])
             return {"choice": choice, "why": "it is best", "answer": "do it"}

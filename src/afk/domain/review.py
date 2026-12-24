@@ -229,3 +229,13 @@ def criteria_changes(frozen: Iterable[Criterion], now: Iterable[Criterion]) -> l
         for i in dict.fromkeys([*before, *after])
         if before.get(i) != after.get(i)
     ]
+
+
+@dataclass(frozen=True)
+class Word:
+    """A review as others get to see it."""
+
+    key: str  # the same one is never posted twice
+    commit: str
+    approved: bool
+    text: str
