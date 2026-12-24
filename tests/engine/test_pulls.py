@@ -37,6 +37,7 @@ class Team:
         self.refuse = 0  # so many reviews ask for changes
         self.files: Callable[[Path, int], None] = write
         self.prompts: list[str] = []
+        self.analyst: Callable[[Task], dict[str, object]] = lambda _: {}
 
     def start(self, task: Task, picked: Callable[[], None] = lambda: None) -> Done:
         picked()
@@ -46,6 +47,8 @@ class Team:
             self.files(task.folder, len(self.prompts))
         elif task.role is Role.ARCHITECT:
             answer |= {"approved": True}
+        elif task.role is Role.ANALYST:
+            answer = self.analyst(task)
         else:
             bad = self.refuse > 0
             self.refuse -= 1

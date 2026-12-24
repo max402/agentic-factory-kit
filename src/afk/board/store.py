@@ -299,6 +299,16 @@ class Board:
             for ticket, at, who, what, why, detail in rows
         ]
 
+    def noted(self, *what: str) -> list[Entry]:
+        """All events of these kinds, of whatever ticket, the oldest first."""
+        marks = ", ".join("?" * len(what))
+        rows = self._db.execute(
+            "SELECT ticket, at, who, what, why, detail FROM event"  # noqa: S608
+            f" WHERE what IN ({marks}) ORDER BY id",
+            what,
+        )
+        return [Entry(t, at, who, w, why, json.loads(d)) for t, at, who, w, why, d in rows]
+
     def history(self, number: int) -> list[Event]:
         found = (e.detail for e in self.events(number) if e.what == HISTORY)
         return [event_from_data(d["event"]) for d in found if isinstance(d["event"], dict)]
@@ -402,6 +412,15 @@ class Board:
             if to is State.READY:
                 _refuse_unless_ready(new)
             self._save(old, new, "moved", who, why)
+
+    def make_epic(self, number: int, who: str, why: str) -> None:
+        """It ends with its parts, so it has no work of its own any more, wherever it was."""
+        with self.write():
+            old = self.ticket(number)
+            if old.state in FINISHED:
+                raise BoardError(f"{number} has ended")
+            new = replace(old, kind=Kind.EPIC, state=State.SHAPING, open_questions=())
+            self._save(old, new, "edited", who, why)
 
     def finish_epic(self, number: int, who: str, why: str) -> None:
         """An epic goes through no states of its own; it is done when its parts are."""

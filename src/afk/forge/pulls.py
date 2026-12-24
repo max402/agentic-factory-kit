@@ -9,7 +9,9 @@ from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
+from afk.domain.base import BaseCi
 from afk.domain.history import Ci
 from afk.domain.proofs import CiJob, WorkflowRun, after_merge_result
 from afk.domain.review import Word
@@ -60,6 +62,15 @@ class Pulls:
         usable = [p for p in found if p["state"] == "open" or p["merged_at"]]
         return max(usable, key=lambda p: (p["state"] == "open", p["number"]), default=None)
 
+    def withdraw(self, branch: str) -> int:
+        """Closes the open pull request of a branch. 0: there is none. The branch stays."""
+        found = self._find(branch)
+        if not found or found["state"] != "open":
+            return 0
+        number = int(found["number"])
+        self.writer("PATCH", self._at(f"/pulls/{number}"), {"state": "closed"})
+        return number
+
     def tell(self, number: int, words: Sequence[Word]) -> None:
         """Posts the reviews that are not there yet."""
         if not words:
@@ -106,6 +117,27 @@ class Pulls:
                     )
             return Ci.ENVIRONMENT, ", ".join(f"{r['name']}: {r['conclusion']}" for r in odd)
         return Ci.GREEN, "\n".join(f"{r['name']}: {r['conclusion']}" for r in ended)
+
+    def base_ci(self) -> BaseCi:
+        """The newest run of each workflow that a push to the base branch has started."""
+        path = f"/actions/runs?branch={quote(self.base, safe='')}&event=push&per_page=100"
+        newest: dict[int, dict[str, Any]] = {}
+        for run in sorted(
+            self.writer("GET", self._at(path), None)["workflow_runs"], key=lambda r: r["id"]
+        ):
+            newest[run["workflow_id"]] = run
+        failed = [r for r in newest.values() if r["conclusion"] in BROKEN]
+        if failed:  # one that is switched off or deleted says nothing any more
+            found = self.writer("GET", self._at("/actions/workflows?per_page=100"), None)
+            active = {w["id"] for w in found["workflows"] if w["state"] == "active"}
+            failed = [r for r in failed if r["workflow_id"] in active]
+        if failed:
+            last = max(failed, key=lambda r: r["id"])
+            text = "\n".join(self._failure(r) for r in failed)[-2 * TAIL :]
+            return BaseCi(Ci.FAILED, str(last["head_sha"]), text)
+        if any(r["status"] != "completed" for r in newest.values()):
+            return BaseCi(Ci.PENDING)
+        return BaseCi(Ci.GREEN if newest else Ci.NONE)
 
     def _without_ci(self, commit: str) -> tuple[Ci, str]:
         if not self.writer("GET", self._at("/actions/workflows"), None)["total_count"]:

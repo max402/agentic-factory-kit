@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from threading import Event as Signal
 from typing import Protocol
@@ -19,6 +20,7 @@ from afk.board.form import from_data
 from afk.board.history import event_from_data
 from afk.board.store import HISTORY, Board, Decision, Entry, OpenStep, why_not_ready
 from afk.config.project import Project, QaProfile
+from afk.domain.base import BaseCi
 from afk.domain.history import (
     AfkDecided,
     ArchitectReviewed,
@@ -54,6 +56,7 @@ from afk.domain.staffing import Candidate, for_level, independent
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
 from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
 from afk.engine import answers, prompts
+from afk.engine.base import MERGED, BaseBranch
 from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.report import SPLIT, UNPROVEN
@@ -64,13 +67,16 @@ from afk.workspace.git import Workspace
 WHO = "afk"
 CHECKED = "checked"  # board events that are no part of the history
 RAN = "ran"
-MERGED = "merged"
+REFRESHED = "refreshed"  # got the repaired base branch, once for each commit
+WITHDRAWN = "withdrawn"  # its pull request is closed
 UNPROVABLE = "unprovable"  # a ticket that needs more than proofs to be ready
 SHOWN = 3000  # characters of what QA saw
 MOST_DEFECTS = 3  # of one run
 AWAY = (60, 300, 900, 3600)  # seconds until the next try when something cannot be reached
 AFTER_MERGE = 2 * 3600.0  # until a run on the merge commit is missed
 LATER = 30.0  # until CI is asked again
+LOOK_AT_BASE = 60.0  # seconds between two looks at the CI of the base branch
+ASK_AGAIN = 300.0  # until a pull request that could not be closed is tried again
 NOBODY = 60.0  # until somebody may have room
 WORDS = {
     Action.WAIT: "checks",
@@ -87,6 +93,7 @@ CHOICES = {
     Grant.FRESH_BUDGET.value: "new reviews",
     Grant.GO_ON.value: "go on",
     "drop": "drop the ticket",
+    "split": "smaller tickets take its place",
 }
 MOST_TRIES = 3  # in a row that came to nothing
 WRITING = {Action.BUILD, Action.REPAIR, Action.SENIOR_ATTEMPT}
@@ -117,6 +124,8 @@ class Forge(Protocol):
     def ci(self, commit: str) -> tuple[Ci, str]: ...
     def merge(self, number: int, commit: str, title: str) -> str: ...
     def proven(self, check: str, commit: str) -> tuple[bool | None, str]: ...
+    def base_ci(self) -> BaseCi: ...
+    def withdraw(self, branch: str) -> int: ...
 
 
 class NothingCame(RuntimeError):
@@ -159,6 +168,11 @@ class Loop:
     _merged_at: dict[str, float] = field(default_factory=dict)
     _checked: dict[str, Checked] = field(default_factory=dict)  # by commit, while CI runs
     _said: dict[int, str] = field(default_factory=dict)
+    _base_look: Future[tuple[BaseCi, bool]] | None = None
+    _look_after: float = 0.0
+    _closing: dict[int, Future[int]] = field(default_factory=dict)
+    _close_after: dict[int, float] = field(default_factory=dict)
+    _closed: set[int] = field(default_factory=set)
 
     @property
     def project(self) -> Project:
@@ -167,6 +181,10 @@ class Loop:
     @property
     def has_checks(self) -> bool:
         return bool(self.project.checks or self.forge)
+
+    @property
+    def base(self) -> BaseBranch:
+        return BaseBranch(self.board, self.work.base)
 
     def name(self, number: int) -> str:
         return f"{self.project.key}-{number}"
@@ -196,6 +214,8 @@ class Loop:
                 if (waits := self.board.steps().get(number)) and not waits.logs:
                     self.board.put_step(replace(waits, not_before=0))
             self._no_place &= set(ended)
+        noticed = self._look_at_base() if start else False
+        noticed = self._close_dropped() or noticed
         started = False
         for ticket, step in self.queue() if start else []:
             # One that was started a moment ago may be in the way now.
@@ -203,7 +223,7 @@ class Loop:
                 continue
             started = self._go(ticket, step) or started
         over = self._end_epics()
-        return bool(ended) or started or over
+        return bool(ended) or started or over or noticed
 
     def queue(self) -> list[tuple[Ticket, Step]]:
         """What can happen now, the most important first."""
@@ -234,6 +254,8 @@ class Loop:
         if self.only_proofs:  # what it waits for does not change how it is proven
             wanted = step.action is Action.SHAPE and ticket.state is State.SHAPING
             return wanted and bool(self._unproven(ticket)) and self.has_room()
+        if self._waits_for_base(ticket, step, tickets):
+            return False
         if step.action is Action.WAIT:
             return step.waiting in (Waiting.CI, Waiting.ENVIRONMENT) and self.has_checks
         if step.action is Action.ASK_OWNER:
@@ -250,12 +272,93 @@ class Loop:
             return self.has_room() and not self._in_the_way(ticket, tickets)
         return True
 
+    def _waits_for_base(
+        self, ticket: Ticket, step: Step, tickets: Mapping[int, Ticket]
+    ) -> int | None:
+        """The ticket that repairs the base branch, if this step has to wait for it."""
+        failed = {Action.REPAIR, Action.SENIOR_ATTEMPT, Action.REVIEW, Action.DECIDE}
+        if step.action is not Action.MERGE and step.action not in failed:
+            return None
+        bug = self.base.held_for(tickets)
+        if bug is None or self.base.helps(ticket.number, bug, tickets):
+            return None
+        if step.action is Action.MERGE:
+            return bug
+        # Its CI runs together with the base branch, so the change may be fine.
+        s = self.situation(ticket, tickets)
+        return bug if s.ci is Ci.FAILED and not s.record.conflict else None
+
+    def _look_at_base(self) -> bool:
+        if not self.forge or self.only_proofs:
+            return False
+        if self._base_look is None:
+            if self.clock() < self._look_after:
+                return False
+            self._look_after = self.clock() + LOOK_AT_BASE
+            self._base_look = self._beside(self.base.look(self.forge.base_ci, self.work.holds))
+        if not self._base_look.done():
+            return False
+        look, self._base_look = self._base_look, None
+        if look.exception():  # it is asked again in a minute
+            return False
+        return self._base_said(*look.result())
+
+    def _base_said(self, said: BaseCi, repair_was_in: bool) -> bool:  # noqa: FBT001
+        words = self.base.take_in(said, WHO, repair_was_in=repair_was_in)
+        if words:
+            self.say(words)
+        return bool(words)
+
+    def _close_dropped(self) -> bool:
+        """Closes the pull requests of tickets that were dropped, or split after work on them."""
+        if not self.forge:
+            return False
+        happened = False
+        for n in [n for n, f in self._closing.items() if f.done()]:
+            future = self._closing.pop(n)
+            if future.exception():
+                self._close_after[n] = self.clock() + ASK_AGAIN
+                continue
+            self._closed.add(n)
+            if number := future.result():
+                self.board.note(n, WHO, WITHDRAWN, f"pull request {number} is closed")
+                self.say(f"{self.name(n)}: pull request {number} is closed")
+                happened = True
+        steps, now = self.board.steps(), self.clock()
+        for n, ticket in self.board.tickets().items():
+            gone = ticket.state in {State.CANCELLED, State.DUPLICATE} or ticket.kind is Kind.EPIC
+            if not gone or n in self._closed or n in self._closing:
+                continue
+            if n in steps or n in self.running or self._close_after.get(n, now) > now:
+                continue
+            if not add_up(self.board.history(n)).commit:
+                self._closed.add(n)
+                continue
+            withdraw, branch = self.forge.withdraw, self.work.branch(n)
+            self._closing[n] = self._beside(partial(withdraw, branch))
+            happened = happened or not self.pool
+        return happened
+
+    def _beside[T](self, work: Callable[[], T]) -> Future[T]:
+        """Something that belongs to no step, in a thread if there are any."""
+        if self.pool:
+            return self.pool.submit(work)
+        future: Future[T] = Future()
+        try:
+            future.set_result(work())
+        except Exception as error:  # noqa: BLE001  the same way as in a thread
+            future.set_exception(error)
+        return future
+
     def _in_the_way(self, ticket: Ticket, tickets: Mapping[int, Ticket]) -> list[int]:
         """Open tickets that change the same files."""
         return [
             n
             for n, t in tickets.items()
-            if t.state in OPEN and n != ticket.number and set(t.files) & set(ticket.files)
+            if t.state in OPEN
+            and t.kind is not Kind.EPIC
+            and n != ticket.number
+            and set(t.files) & set(ticket.files)
         ]
 
     def situation(self, ticket: Ticket, tickets: Mapping[int, Ticket]) -> Situation:
@@ -291,6 +394,8 @@ class Loop:
             wait = step.not_before - self.clock()
             return f"{WORDS.get(Action(step.action), step.action)} waits {wait:.0f} s: {step.why}"
         got = next_step(self.situation(ticket, tickets))
+        if bug := self._waits_for_base(ticket, got, tickets):
+            return f"waits for {self.name(bug)}, because the checks of {self.work.base} fail"
         if got.action is Action.BUILD and (others := self._in_the_way(ticket, tickets)):
             return f"waits for {', '.join(map(self.name, others))}, which change the same files"
         if got.action is Action.SHAPE and ticket.state is State.IDEA:
@@ -345,6 +450,8 @@ class Loop:
 
     def _work(self, ticket: Ticket, step: Step, logs: Path, tries: int) -> Work:
         s = self.situation(ticket, {n: self.board.ticket(n) for n in ticket.blocked_by})
+        if self._only_the_base_was_red(ticket, step, s):
+            return self._refresh(ticket)
         if step.action in WRITING:
             return self._write(ticket, step, s, logs, tries)
         if step.action is Action.REVIEW:
@@ -554,6 +661,7 @@ class Loop:
 
     def _write(self, ticket: Ticket, step: Step, s: Situation, logs: Path, tries: int) -> Work:
         n, text = ticket.number, prompts.ticket_text(ticket, self.name(ticket.number))
+        text += self._earlier(ticket)
         senior = step.action is Action.SENIOR_ATTEMPT
         devs, seniors = (self.project.roles.get(r, ()) for r in (Role.DEV, Role.SENIOR_DEV))
         strongest = max((c.level for c in (seniors if senior else devs)), default=1)
@@ -616,8 +724,38 @@ class Loop:
         if to is not state:
             self.board.move(n, to, WHO, "a new commit" if new_commit else "no new commit")
 
+    def _only_the_base_was_red(self, ticket: Ticket, step: Step, s: Situation) -> bool:
+        """The checks failed before the base branch was repaired, so they may pass without a run."""
+        if not self.forge or s.ci is not Ci.FAILED or s.record.conflict or s.record.sent_back:
+            return False
+        if step.action not in {*WRITING, Action.REVIEW}:
+            return False
+        events = self.board.events(ticket.number)
+        if any(e.what == REFRESHED and e.detail["commit"] == s.record.commit for e in events):
+            return False
+        checked = [e for e in events if e.what == CHECKED]
+        return bool(checked) and self.base.repaired_after(checked[-1].at)
+
+    def _refresh(self, ticket: Ticket) -> Work:
+        n = ticket.number
+
+        def work() -> Apply:
+            self.work.prepare(n)
+            new = self.work.bring_up_to_date(n)
+            if new:
+                self.work.push(n)
+
+            def apply() -> None:
+                self.board.note(n, WHO, REFRESHED, "", {"commit": new})
+                self._moved(n, new)
+
+            return apply
+
+        return work
+
     def _check(self, ticket: Ticket, s: Situation, logs: Path) -> Work:
         n, commit = ticket.number, s.record.commit
+        look = self.base.look(self.forge.base_ci, self.work.holds) if self.forge else None
 
         def work() -> Apply:
             path = self.work.prepare(n)
@@ -626,6 +764,8 @@ class Loop:
                 got = self._judge(ticket, commit, path, logs)
             except Conflict:
                 return lambda: self._moved(n, "")
+            # Before anybody repairs a change that may be fine.
+            base = look() if look and got.ci is Ci.FAILED else None
             risk = why_not_merge(change.files, [], (*self.project.cannot_undo, *self.guarded))
             lane, why = lane_for_change(
                 ticket.lane, change.files, change.lines, self.project.sensitive
@@ -634,6 +774,8 @@ class Loop:
             def apply() -> None:
                 if got.ci is Ci.ENVIRONMENT:
                     raise Away(got.output)
+                if base:
+                    self._base_said(*base)
                 detail = {"commit": commit, "ci": got.ci.value, "risk": risk, "output": got.output}
                 self.board.note(n, WHO, CHECKED, "", detail)
                 if lane is not ticket.lane:
@@ -966,12 +1108,12 @@ class Loop:
             for name, p in self.project.qa.items()
             if self._can_try(name)
         }
-        parent = ticket.part_of
-        may_split = not (parent and _last(self.board.events(parent), SPLIT))
+        parent, may_split = ticket.part_of, not self._is_a_part(ticket)
         text = prompts.ticket_text(ticket, self.name(n))
         if parent:
             whole = prompts.ticket_text(self.board.ticket(parent), self.name(parent))
             text += f"\n\nIt is one part of this bigger one. Work out only the part.\n\n{whole}"
+            text += self._earlier(ticket)
         prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
         has = [c.id for c in ticket.criteria]
 
@@ -986,7 +1128,7 @@ class Loop:
             if shaped.parts and self.work.started(n):
                 raise answers.BadAnswerError("work on it has begun, so it is not split any more")
             if shaped.parts:
-                return lambda: self._split(ticket, done, shaped)
+                return lambda: self._split_first(ticket, done, shaped)
             fields = from_data(shaped.fields)
             wanted = required_profiles(fields["criteria"])  # type: ignore[arg-type]
             if unknown := [p for p in wanted if p not in profiles]:
@@ -1050,12 +1192,25 @@ class Loop:
         writers = (*roles.get(Role.DEV, ()), *roles.get(Role.SENIOR_DEV, ()))
         return max((c.level for c in writers), default=1)
 
-    def _split(self, ticket: Ticket, done: Done, shaped: answers.Shaped) -> None:
+    def _is_a_part(self, ticket: Ticket) -> bool:
+        return bool(ticket.part_of and _last(self.board.events(ticket.part_of), SPLIT))
+
+    def _earlier(self, ticket: Ticket) -> str:
+        """Where the work on the whole is, if the ticket was split after it had begun."""
+        if not self._is_a_part(ticket) or not ticket.part_of:
+            return ""
+        commit = add_up(self.board.history(ticket.part_of)).commit
+        return prompts.earlier(commit) if commit else ""
+
+    def _split_first(self, ticket: Ticket, done: Done, shaped: answers.Shaped) -> None:
+        self._note_run(ticket.number, Role.ANALYST, done)
+        self._split(ticket, done.agent.name, shaped.parts, shaped.why)
+
+    def _split(self, ticket: Ticket, who: str, parts: Sequence[answers.Part], why: str) -> None:
         """The ticket stays as the frame around its parts and ends with the last of them."""
-        n, who, made = ticket.number, done.agent.name, list[int]()
-        self._note_run(n, Role.ANALYST, done)
-        self.board.edit(n, {"kind": Kind.EPIC}, who, shaped.why)
-        for part in shaped.parts:
+        n, made = ticket.number, list[int]()
+        self.board.make_epic(n, who, why)
+        for part in parts:
             new = Ticket(
                 0, part.title, ticket.kind, story=part.story,
                 criteria=tuple(c for c in ticket.criteria if c.id in part.criteria),
@@ -1064,7 +1219,7 @@ class Loop:
             )  # fmt: skip
             made.append(self.board.add(new, who, f"a part of {self.name(n)}"))
             self.board.move(made[-1], State.SHAPING, WHO, "a part of it")
-        self.board.note(n, who, SPLIT, shaped.why, {"parts": made})
+        self.board.note(n, who, SPLIT, why, {"parts": made})
         self.work.remove(n)
 
     def _end_epics(self) -> bool:
@@ -1098,7 +1253,9 @@ class Loop:
     def _decide(self, ticket: Ticket, step: Step, logs: Path, tries: int) -> Work:
         n, turn = ticket.number, self._next_turn()
         past = [f"{e.at} {e.who}: {e.what} {e.why[:300]}" for e in self.board.events(n)][-40:]
-        prompt = prompts.decide(prompts.ticket_text(ticket, self.name(n)), step.reason, past)
+        may_split, has = not self._is_a_part(ticket), [c.id for c in ticket.criteria]
+        text = prompts.ticket_text(ticket, self.name(n))
+        prompt = prompts.decide(text, step.reason, past, may_split=may_split)
 
         def work() -> Apply:
             if tries >= MOST_TRIES:
@@ -1112,7 +1269,7 @@ class Loop:
                 turn[1].set()
                 raise
             done = self._run(Task(Role.ANALYST, prompt, path, 1, (), logs), turn)
-            choice = answers.read_choice(done.reply.text)
+            choice = answers.read_choice(done.reply.text, has, may_split=may_split)
             return lambda: self._decided(ticket, step, choice, done)
 
         return work
@@ -1123,8 +1280,15 @@ class Loop:
         n, who = ticket.number, done.agent.name if done else WHO
         if done:
             self._note_run(n, Role.ANALYST, done)
+        if choice.parts and done:
+            words = f"{CHOICES['split']}: {'; '.join(p.title for p in choice.parts)}"
+            asked = choice.question or step.reason
+            self.board.put_decision(Decision(asked, words, choice.why, n, choice.options))
+            self._split(ticket, done.agent.name, choice.parts, choice.why)
+            return
         chosen = choice.grant.value if choice.grant else "drop"
-        undo = f"afk ticket edit {self.name(n)} --state shaping" if not choice.grant else ""
+        undo = "say that you want it after all, and afk makes a new ticket of it"
+        undo = "" if choice.grant else undo
         said = f"{CHOICES[chosen]}: {choice.answer}" if choice.answer else CHOICES[chosen]
         question = choice.question or step.reason
         dropped = choice.grant is None  # how a ticket got out of a dead end is afk's own business

@@ -40,6 +40,15 @@ def ticket_text(ticket: Ticket, name: str) -> str:
     return "\n".join(lines)
 
 
+def earlier(commit: str) -> str:
+    """For the parts of a ticket that was split after work on it had begun."""
+    return f"""
+
+There was a try at the whole before it was split. It did not pass the review and is not merged. Take
+over what fits this part, once you have checked it: `git diff HEAD...{commit}` or
+`git show {commit}:FILE`."""
+
+
 def build(ticket: str, *, left_over: bool) -> str:
     more = "\n\nAn earlier run ended in the middle. Its changes are in the files." * left_over
     return f"""Build this ticket in the current folder. Write tests for every change of behavior,
@@ -249,15 +258,30 @@ End your answer with this JSON object:
 {{"proofs": [{{"id": "AC1", "method": "ci", "name": "test_..."}}], "cannot": {{}}}}"""
 
 
-def decide(ticket: str, stuck: str, past: Iterable[str]) -> str:
+_SPLIT_STUCK = """- "split": the ticket was too big or mixed things that hold each other up. Two or
+  more smaller tickets take its place. They start from the base
+  branch and can look at what is there now.
+"""
+_PARTS = """
+
+For "split" the object also has the parts, 8 at most, as few as possible. Each works afterwards, and
+somebody can use or see it. `after` names the parts, counted from 1, that have to be merged before.
+`takes_over` are the numbers of the acceptance criteria, each in exactly one part:
+"parts": [{"title": "...", "story": "who wants what, and why", "after": [],
+ "takes_over": ["AC1"]}]"""
+
+
+def decide(ticket: str, stuck: str, past: Iterable[str], *, may_split: bool = False) -> str:
     happened = "\n".join(f"- {p}" for p in past)
+    split = ' | "split"' if may_split else ""
+    parts = _PARTS if may_split else ""
     return f"""Work on this ticket has come to a dead end: {stuck}. Decide how it goes on. This is
 the only decision for this ticket; if it is stuck again, it is put aside.
 
 - "send_back": the change needs another repair, which your `answer` describes.
 - "fresh_budget": the change is probably good, and the reviews start again.
 - "go_on": only the open question had to be answered, which your `answer` does.
-- "drop": the ticket is not worth more work.
+{_SPLIT_STUCK if may_split else ""}- "drop": the ticket is not worth more work.
 
 The current folder has the change as it is now.
 
@@ -271,5 +295,5 @@ The current folder has the change as it is now.
 
 End your answer with this JSON object. Write question, options and why in everyday words, because
 the owner reads them and has not seen the code. Keep each to one or two sentences:
-{{"choice": "send_back" | "fresh_budget" | "go_on" | "drop", "question": "...",
- "options": ["...", "..."], "answer": "what the next agent must know", "why": "..."}}"""
+{{"choice": "send_back" | "fresh_budget" | "go_on"{split} | "drop", "question": "...",
+ "options": ["...", "..."], "answer": "what the next agent must know", "why": "..."}}{parts}"""

@@ -28,6 +28,7 @@ class FakeGithub:
     writes: list[tuple[str, str, str]] = field(default_factory=list)
     lose: set[str] = field(default_factory=set)  # writes whose answer gets lost once
     die: Callable[[], None] = lambda: None  # called before and after each write
+    by_files: bool = False  # CI fails as long as there is a file broken.txt, on main as well
     protected: bool = True  # a merge needs an approval of the newest commit
 
     def git(self, *command: str) -> str:
@@ -148,12 +149,34 @@ class FakeGithub:
         self.pulls[int(number) - 1] |= {
             "merged": True, "state": "closed", "merge_commit_sha": made, "head": pull["head"],
         }  # fmt: skip
+        if self.by_files:
+            self.pushed(made)
         return {"sha": made}
 
+    def pushed(self, commit: str) -> None:
+        """CI of the base branch."""
+        self.runs.append(self.new_run(commit, "push", self.verdict(commit)))
+
+    def verdict(self, tree: str) -> str:
+        return "failure" if "broken.txt" in self.git("ls-tree", "--name-only", tree) else "success"
+
+    def new_run(self, commit: str, event: str, result: str) -> dict[str, Any]:
+        return {
+            "id": len(self.runs) + 1, "commit": commit, "head_sha": commit, "name": "ci",
+            "workflow_id": 1, "event": event, "left": self.slow, "result": result,
+        }  # fmt: skip
+
+    def close(self, number: str, body: dict[str, str], **_: object) -> object:
+        self.pulls[int(number) - 1] |= body
+        return {}
+
     def workflow_list(self, **_: object) -> object:
-        return {"total_count": self.workflows}
+        listed = [{"id": n + 1, "state": "active"} for n in range(self.workflows)]
+        return {"total_count": self.workflows, "workflows": listed}
 
     def run_list(self, query: dict[str, list[str]], **_: object) -> object:
+        if "branch" in query:
+            return {"workflow_runs": self.look([r for r in self.runs if r["event"] == "push"])}
         commit = query["head_sha"][0]
         if not self.workflows:
             return {"workflow_runs": []}
@@ -162,19 +185,21 @@ class FakeGithub:
             return {"workflow_runs": []}  # GitHub has no merge commit to run them on
         if not mine:
             result = self.results.pop(0) if len(self.results) > 1 else self.results[0]
-            mine = [
-                {
-                    "id": len(self.runs) + 1, "commit": commit, "name": "ci", "workflow_id": 1,
-                    "event": "pull_request", "left": self.slow, "result": result,
-                }
-            ]  # fmt: skip
+            if self.by_files:  # like GitHub, on the merge with the base branch
+                both = self.git("merge-tree", "--write-tree", "main", commit).splitlines()[0]
+                result = self.verdict(both)
+            mine = [self.new_run(commit, "pull_request", result)]
             self.runs += mine
-        for run in mine:
+        return {"workflow_runs": self.look(mine)}
+
+    @staticmethod
+    def look(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for run in runs:
             run["left"] -= 1
             ended = run["left"] < 0
             run["status"] = "completed" if ended else "in_progress"
             run["conclusion"] = run["result"] if ended else None
-        return {"workflow_runs": mine}
+        return runs
 
     def in_conflict(self, commit: str) -> bool:
         both = ["git", "-C", str(self.origin), "merge-tree", "--write-tree", "main", commit]
@@ -204,6 +229,7 @@ ROUTES = [
     (r"GET /pulls/(\d+)", "pull"),
     (r"GET /pulls/(\d+)/reviews", "said"),
     (r"POST /pulls/(\d+)/reviews", "review"),
+    (r"PATCH /pulls/(\d+)", "close"),
     (r"PUT /pulls/(\d+)/merge", "merge"),
     (r"GET /actions/workflows", "workflow_list"),
     (r"GET /actions/runs", "run_list"),

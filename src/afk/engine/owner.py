@@ -2,11 +2,11 @@
 
 from dataclasses import replace
 
-from afk.board.store import Board, BoardError, Decision
+from afk.board.store import Board, BoardError, Decision, Link
 from afk.domain.history import Grant, OwnerAnswered, add_up
-from afk.domain.lifecycle import State
+from afk.domain.lifecycle import FINISHED, UNBLOCKS, State
 from afk.domain.planner import CANNOT_UNDO
-from afk.domain.tickets import Ticket
+from afk.domain.tickets import Detail, Kind, Ticket
 
 OWNER = "owner"
 AT_WORK = {State.BUILDING, State.CHECKING, State.REVIEWING, State.REPAIRING, State.MERGING}
@@ -47,10 +47,56 @@ def change(board: Board, number: int, to: str, words: str = "") -> str:
             event = OwnerAnswered(Grant.SEND_BACK)
             board.happened(old.ticket, OWNER, event, words, settle=[wants])
             return "saved, the change goes back to be repaired"
+        if ticket.state is State.CANCELLED:
+            return f"saved, ticket {_again(board, ticket, to, words)} takes it up again"
         if ticket.state not in {State.DONE, State.VERIFYING}:
             return "saved in the history of the ticket"
         story = f"The owner changed a decision: {old.question} Now: {to}. {words}".strip()
         follow = Ticket(0, f"{to} ({ticket.title})", story=story, discovered_from=old.ticket)
         new = board.add(follow, OWNER, words)
         board.move(new, State.SHAPING, OWNER, "the owner wants it")
-        return f"saved, ticket {new} changes it"
+        waiting = _pause(board, ticket, new, story)
+    paused = f"; {', '.join(map(str, waiting))} wait for it" if waiting else ""
+    return f"saved, ticket {new} changes it{paused}"
+
+
+def _again(board: Board, old: Ticket, to: str, words: str) -> int:
+    """A dropped ticket has ended, with its budget, so a new one does it."""
+    detail = Detail("The owner wants it after all", f"{to}. {words}".strip())
+    epic = board.ticket(old.part_of) if old.part_of else None
+    new = board.add(
+        replace(
+            old, state=State.IDEA, details=(*old.details, detail), open_questions=(),
+            discovered_from=old.number,
+            part_of=old.part_of if epic and epic.state not in FINISHED else None,
+        ),
+        OWNER,
+        words,
+    )  # fmt: skip
+    board.move(new, State.SHAPING, OWNER, "the owner wants it after all")
+    return new
+
+
+def _pause(board: Board, changed: Ticket, new: int, story: str) -> list[int]:
+    """What builds on the changed ticket and is not merged waits for the new one."""
+    tickets = board.tickets()
+    done, up = {changed.number}, changed.part_of
+    while up is not None:  # whoever waited for the whole waited for this part of it
+        done.add(up)
+        up = tickets[up].part_of
+    found = {n for n, t in tickets.items() if t.blocked_by & done and t.state not in UNBLOCKS}
+    while more := {n for n, t in tickets.items() if t.part_of in found} - found:
+        found |= more
+    waiting = []
+    for n in sorted(found - {new}):
+        ticket = tickets[n]
+        if ticket.kind is Kind.EPIC or ticket.state in UNBLOCKS:
+            continue
+        board.link(n, Link.BLOCKED_BY, new, OWNER, "it builds on what changes")
+        told = Detail("Something that this builds on has changed", f"{story} Ticket {new} does it.")
+        board.edit(n, {"details": (*ticket.details, told)}, OWNER, "a decision has changed")
+        if ticket.state in AT_WORK and add_up(board.history(n)).commit:
+            event = OwnerAnswered(Grant.SEND_BACK)
+            board.happened(n, OWNER, event, "a decision has changed", settle=[f"Fit it: {story}"])
+        waiting.append(n)
+    return waiting

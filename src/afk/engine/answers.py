@@ -54,6 +54,7 @@ class Choice:
     options: tuple[str, ...]
     answer: str
     matters: bool = False
+    parts: tuple["Part", ...] = ()  # more than one ticket takes its place
 
 
 def last_object(text: str) -> dict[str, Any]:
@@ -111,11 +112,18 @@ def read_verdict(text: str) -> Verdict:
     return Verdict(data["approved"], findings, _undo(data))
 
 
-def read_choice(text: str) -> Choice:
+def read_choice(text: str, criteria: Sequence[str] = (), *, may_split: bool = False) -> Choice:
     data = last_object(text)
     chosen = str(data.get("choice"))
+    parts: tuple[Part, ...] = ()
+    if chosen == "split":
+        if not may_split:
+            raise BadAnswerError("this ticket is a part already and is not split again")
+        if not isinstance(data.get("parts"), list):
+            raise BadAnswerError("a split needs its parts")
+        parts = _read_parts(data, criteria).parts
     allowed = {g.value: g for g in (Grant.GO_ON, Grant.FRESH_BUDGET, Grant.SEND_BACK)}
-    if chosen not in allowed and chosen != "drop":
+    if chosen not in allowed and chosen not in {"drop", "split"}:
         raise BadAnswerError(f"{chosen} is not one of the choices")
     if not data.get("why"):
         raise BadAnswerError("the choice has no reason")
@@ -125,6 +133,7 @@ def read_choice(text: str) -> Choice:
         str(data["why"]),
         tuple(str(o) for o in data.get("options") or ()),
         str(data.get("answer") or ""),
+        parts=parts,
     )
 
 

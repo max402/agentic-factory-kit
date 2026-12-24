@@ -141,6 +141,12 @@ class Workspace:
         command = ("merge-base", "--is-ancestor", old, new)
         return self._run(self.path(ticket), command).returncode == 0
 
+    def holds(self, commit: str, older: str) -> bool:
+        """Whether `older` is a part of `commit`. A commit that nobody knows here is not."""
+        self.fetch()
+        command = ("merge-base", "--is-ancestor", older, commit)
+        return self._run(self.main, command).returncode == 0
+
     def change(self, ticket: int, since: str = "") -> Change:
         """What the ticket changed, or what came after the commit `since`."""
         path = self.path(ticket)
