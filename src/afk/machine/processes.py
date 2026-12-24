@@ -37,13 +37,16 @@ def end_left_over(logs: Path) -> bool:
 
 
 def _born(pid: int) -> str:
-    done = subprocess.run(
-        ["ps", "-o", "lstart=", "-p", str(pid)],  # noqa: S607
-        check=False,
-        capture_output=True,
-        text=True,
-        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
-    )
+    try:
+        done = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],  # noqa: S607
+            check=False,
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        )
+    except FileNotFoundError:  # a very small Linux; then nothing can be told apart
+        return ""
     return done.stdout.strip()
 
 
