@@ -6,7 +6,7 @@ import pytest
 
 from afk.board.store import Board, Link
 from afk.domain.lifecycle import State
-from afk.domain.tickets import Kind, Priority, Ticket
+from afk.domain.tickets import Kind, Method, Priority, Proof, Ticket
 from afk.forge.github import Comment, Issue
 from afk.forge.sync import import_issues, plan_mirror
 
@@ -178,3 +178,50 @@ def test_an_issue_edited_on_github_is_left_alone(board: Board) -> None:
     stranger = Issue(20, "Hello")
     plan = plan_mirror(board, [EPIC, OLD, replace(PRICE, body="Mine now"), VAGUE, stranger])
     assert (plan.send, plan.edited, plan.unknown) == ([], [3], [20])
+
+
+BARE = replace(PRICE, body=BODY.replace('"AC1"', '"AC9"'))
+
+
+def prove(board: Board, number: int) -> Proof:
+    """The way the analyst does it."""
+    proof = Proof(Method.CI, "test_price")
+    (criterion,) = board.ticket(number).criteria
+    board.note(number, "sonnet", "ran")
+    board.edit(number, {"criteria": (replace(criterion, proof=proof),)}, "sonnet", "proofs")
+    board.move(number, State.READY, "afk", "nothing but proofs was missing")
+    return proof
+
+
+def test_added_proofs_stay_and_the_ticket_still_follows_github(board: Board) -> None:
+    import_issues(board, [BARE, OLD, EPIC], LEVELS)
+    n = next(t.number for t in board.tickets().values() if t.title == "Price")
+    assert board.ticket(n).state is State.SHAPING
+    proof = prove(board, n)
+
+    def after(issue: Issue) -> tuple[State, Proof | None]:
+        report = import_issues(board, [issue, OLD, EPIC], LEVELS)
+        assert report.kept == []
+        ticket = board.ticket(n)
+        return ticket.state, ticket.criteria[0].proof
+
+    assert after(BARE) == (State.READY, proof)
+    before = everything(board)
+    assert after(BARE) == (State.READY, proof)
+    assert everything(board) == before
+    assert after(replace(BARE, pulls=((11, "OPEN"),))) == (State.CHECKING, proof)
+    assert after(replace(BARE, labels=frozenset({"parked"}))) == (State.PARKED, proof)
+    closed = Issue(8, "Price", open=False, reason="COMPLETED")
+    assert after(closed) == (State.DONE, proof)
+    # Other words need another proof, and one from GitHub counts more.
+    assert after(replace(BARE, body=BARE.body.replace("5 EUR", "6 EUR"))) == (State.SHAPING, None)
+    assert after(PRICE) == (State.READY, Proof(Method.CI, "PriceTest.shows"))
+
+
+def test_a_ticket_with_proofs_and_another_change_is_left_alone(board: Board) -> None:
+    import_issues(board, [BARE, OLD, EPIC], LEVELS)
+    n = next(t.number for t in board.tickets().values() if t.title == "Price")
+    prove(board, n)
+    board.edit(n, {"priority": Priority.P0}, "owner")
+    assert import_issues(board, [replace(BARE, title="New"), OLD, EPIC], LEVELS).kept == [n]
+    assert board.ticket(n).title == "Price"

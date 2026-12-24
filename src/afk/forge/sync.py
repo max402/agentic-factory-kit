@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 
-from afk.board.store import Board, BoardError, Link, Mirror, links_of, why_not_ready
+from afk.board.store import Board, BoardError, Entry, Link, Mirror, links_of, why_not_ready
 from afk.domain.lifecycle import FINISHED, State
 from afk.domain.tickets import Detail, Kind, Ticket
 from afk.forge.github import Issue
@@ -37,7 +37,7 @@ def import_issues(board: Board, issues: Sequence[Issue], levels: Mapping[str, in
     report = ImportReport()
     with board.write():
         ours = {m.issue: m for m in board.mirrors().values()}
-        own = board.changed_by_others(WHO)
+        own = {n for n in board.changed_by_others(WHO) if not only_got_proofs(board.events(n))}
         numbers = {issue: mirror.ticket for issue, mirror in ours.items()}
         for issue in sorted(issues, key=lambda i: i.number):
             if issue.number not in numbers:
@@ -59,6 +59,37 @@ def import_issues(board: Board, issues: Sequence[Issue], levels: Mapping[str, in
     return report
 
 
+def only_got_proofs(events: Sequence[Entry]) -> bool:
+    """Nobody but the import has done more than add proofs, so the ticket still follows GitHub."""
+    others = [e for e in events if e.who != WHO]
+    if {e.what for e in others} - {"ran", "failed", "away", "unprovable", "edited", "moved"}:
+        return False
+    for e in others:
+        if e.what == "moved" and e.detail.get("state") != [State.SHAPING, State.READY]:
+            return False
+        if e.what == "edited" and (set(e.detail) != {"criteria"} or not _same_words(e.detail)):
+            return False
+    return any(e.what in {"edited", "unprovable"} for e in others)
+
+
+def _same_words(detail: Mapping[str, object]) -> bool:
+    change = detail["criteria"]
+    assert isinstance(change, list)  # noqa: S101  the board writes it as before and after
+    before, after = ([(c["id"], c["text"]) for c in side] for side in change)
+    return before == after
+
+
+def _with_proofs(new: Ticket, old: Ticket) -> Ticket:
+    """The proofs that the board has beyond GitHub, as long as the words are the same."""
+    known = {(c.id, c.text): c.proof for c in old.criteria}
+    return replace(
+        new,
+        criteria=tuple(
+            replace(c, proof=c.proof or known.get((c.id, c.text))) for c in new.criteria
+        ),
+    )
+
+
 def _add(board: Board, issue: Issue, levels: Mapping[str, int], report: ImportReport) -> int:
     number = board.add(_ticket(issue, levels)[0], WHO, f"GitHub issue {issue.number}")
     # The history keeps the issue word for word, with everything that did not become a field.
@@ -77,6 +108,9 @@ def _update(
     old = board.ticket(number)
     new, notes = _ticket(issue, levels)
     # A closed issue comes without its text. What the board has of it stays.
+    if issue.open:
+        new = _with_proofs(new, old)
+        new = replace(new, state=_state(issue, new))
     new = new if issue.open else replace(old, title=new.title, state=new.state, waiting="")
     links = {name: getattr(old, name) for name in ("blocked_by", "part_of", "discovered_from")}
     changed = board.place(replace(new, number=number, **links), WHO, f"GitHub issue {issue.number}")
