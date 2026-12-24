@@ -539,9 +539,10 @@ class Loop:
         blocking = any(f.cause.blocking for f in open_ones)
         failed = s.ci is Ci.FAILED
         blocks = blocks_anyway(review.answers, blocking_finding=blocking, ci_failed=failed)
-        if review.unclear:
+        unclear = not blocks and any(a.status is Status.UNCLEAR for a in review.answers)
+        if unclear and review.unclear:
             verdict, why = Verdict.SCOPE_HOLD, review.unclear
-        elif not blocks and any(a.status is Status.UNCLEAR for a in review.answers):
+        elif unclear:
             verdict, why = Verdict.EVIDENCE_HOLD, "a criterion has no proof"
         else:
             got = judge(

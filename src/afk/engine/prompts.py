@@ -82,8 +82,9 @@ resolved, still_failing, regressed, awaiting_evidence or withdrawn.
     )
     return f"""Review a change against its ticket. You can read the files in the current folder.
 A finding blocks only if it breaks a criterion, a test, security or behavior that worked before.
-Everything else is a note with "blocking": false. Name everything that blocks now, because later
-reviews only look at the repairs.{again}
+Everything else is a note with "blocking": false. A criterion is "unclear" only if nothing proves
+it, or if the ticket can mean two things that need different code; `ticket_unclear` then says which.
+Name everything that blocks now, because later reviews only look at the repairs.{again}
 
 {ticket}
 
