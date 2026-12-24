@@ -147,6 +147,7 @@ def _go_on(loop: Loop, switches: Switches, ended: Callable[[], bool], *, until_d
 
 def _hand_over(loop: Loop) -> None:
     """Lets agents run on, ends other long programs, and waits for what is over in a moment."""
+    loop.health.end()
     for future in loop.running.values():
         future.cancel()
     end = time.monotonic() + PATIENCE
@@ -167,6 +168,7 @@ def _hand_over(loop: Loop) -> None:
 
 def _leave(loop: Loop) -> None:
     """Ends what runs. The steps stay open on the board, so the next start repeats them."""
+    loop.health.end()
     for future in loop.running.values():
         future.cancel()
     steps = loop.board.steps()

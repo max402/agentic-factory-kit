@@ -13,6 +13,7 @@ from afk.domain.lifecycle import FINISHED, State
 from afk.domain.milestones import Progress, milestones
 from afk.domain.review import Verdict
 from afk.engine.cost import RAN, WASTED, Sum, short
+from afk.engine.health import SIGN
 
 MARK = "reported"
 UNPROVEN = "unproven"
@@ -36,6 +37,7 @@ class Report:
     sent_back: int  # reviews that asked for a repair
     read: int  # tokens, cached ones included
     has_brief: bool
+    signs: list[Entry]  # judged by the health check, without those to ignore
     states: dict[str, int]
     until: int  # what the coordinator gives back when it has told all of it
 
@@ -96,6 +98,7 @@ def collect(board: Board, after: int, now: float | None = None) -> Report:
         sum(_sent_back(e) for e in news),
         used.read,
         bool(board.brief()),
+        [e for e in news if e.what == SIGN and e.detail["verdict"] == "ticket"],
         dict(Counter(t.state.value for t in tickets.values())),
         until,
     )
@@ -143,6 +146,7 @@ def words(r: Report, name: Callable[[int], str]) -> str:
             ],
         ),
         ("Found by afk", [f"{name(n)}  {title}" for n, title in r.found]),
+        ("Trouble that came up again and again", [_sign_line(e) for e in r.signs]),
         ("Put aside", [f"{name(n)}  {title}: {why}" for n, title, why in r.parked]),
         ("Attention", [f"{name(n)}  {title}: {why[:200]}" for n, title, why in r.trouble]),
     ]
@@ -166,6 +170,11 @@ def words(r: Report, name: Callable[[int], str]) -> str:
     if not r.has_brief:
         told.append("There is no product brief yet: `afk session --first` leads to one.")
     return "\n\n".join(told)
+
+
+def _sign_line(e: Entry) -> str:
+    where = e.detail.get("where") or "afk has no board of its own to put it on"
+    return f"{e.detail['sign']}: {e.why} ({e.detail['title']}, {where})"
 
 
 def _milestone_line(m: Progress, name: Callable[[int], str]) -> str:

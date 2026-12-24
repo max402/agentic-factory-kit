@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 from afk.board.store import Board, Entry
 from afk.domain.lifecycle import Role, State
+from afk.engine.crew import Done
 
 RAN = "ran"
 WASTED = "wasted"  # a run whose result could not be used
@@ -47,6 +48,19 @@ class Cost:
     kinds: dict[str, Sum] = field(default_factory=dict)
     agents: dict[str, Sum] = field(default_factory=dict)
     tickets: dict[int, Sum] = field(default_factory=dict)
+
+
+def used(role: Role, done: Done) -> dict[str, object]:
+    reply = done.reply
+    return {
+        "role": role.value,
+        "agent": vars(done.agent),
+        "tokens": [reply.input_tokens, reply.output_tokens],
+        "cached": reply.cached_tokens,
+        "seconds": round(done.seconds),
+        "prompt": done.prompt,
+        "logs": str(done.logs),
+    }
 
 
 def cost_of(board: Board, since: str = "") -> Cost:

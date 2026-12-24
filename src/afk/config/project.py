@@ -18,7 +18,14 @@ from afk.domain.tickets import Lane
 FILE = Path(".afk") / "config.toml"
 KNOWN: dict[str, set[str] | None] = {
     "project": {"key", "repo", "base"},
-    "policy": {"auto_merge", "architect_on_standard", "public_ok", "deploys", "copy_tickets"},
+    "policy": {
+        "auto_merge",
+        "architect_on_standard",
+        "public_ok",
+        "deploys",
+        "copy_tickets",
+        "health_hours",
+    },
     "paths": {"sensitive", "cannot_undo"},
     "checks": {"commands", "minutes"},
     "import": {"levels"},
@@ -71,6 +78,7 @@ class Project:
     roles: Mapping[Role, tuple[Candidate, ...]] = field(default_factory=dict)
     # What the owner tells everybody in a role, from `.afk/roles/ROLE.md`.
     notes: Mapping[Role, str] = field(default_factory=dict)
+    health_hours: float = 3  # between two looks for signs of trouble; 0: never
 
 
 @dataclass(frozen=True)
@@ -172,6 +180,7 @@ def parse(doc: Mapping[str, object]) -> Project:
         _levels(_table(tables["import"], "levels")),
         agents,
         {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
+        health_hours=_hours(policy),
     )
 
 
@@ -196,6 +205,13 @@ def _qa(name: str, table: object) -> QaProfile:
 def _flag(policy: Mapping[str, object], name: str) -> bool:
     if not isinstance(value := policy.get(name, False), bool):
         raise ConfigError(f"policy.{name} must be true or false")
+    return value
+
+
+def _hours(policy: Mapping[str, object]) -> float:
+    value = policy.get("health_hours", 3)
+    if not isinstance(value, int | float) or isinstance(value, bool) or value < 0:
+        raise ConfigError("policy.health_hours must be a number, 0 for never")
     return value
 
 

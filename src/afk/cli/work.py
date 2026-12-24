@@ -18,13 +18,15 @@ from afk.board.store import Board
 from afk.config.machine import load_machine, machine_file, state_folder
 from afk.config.project import ConfigError, Places, Project, main_checkout
 from afk.domain.lifecycle import FINISHED, State
+from afk.domain.tickets import Ticket
 from afk.domain.undo import Act, Place, why_not
 from afk.engine import owner
 from afk.engine.checks import has_room, run_checks
 from afk.engine.cost import cost_of, cost_words
 from afk.engine.crew import Crew
+from afk.engine.health import SIGN, all_lessons, judge
 from afk.engine.loop import Loop
-from afk.engine.report import MARK, collect, decision_line, news_of_decisions, words
+from afk.engine.report import MARK, OWNER, collect, decision_line, news_of_decisions, words
 from afk.engine.service import Switches, serve
 from afk.engine.update import Updates
 from afk.engine.watch import forecast, forecast_words
@@ -39,6 +41,7 @@ from afk.providers.tool import talk
 from afk.workspace.code import OwnCode
 from afk.workspace.git import Workspace
 
+OWN_KEY = "AFK"  # the project in which afk works on itself
 LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
 
 
@@ -74,7 +77,42 @@ def loop_of(desk: Desk) -> Loop:
         guarded=STEERING,
         say=lambda text: print(time.strftime("%H:%M:%S"), text, flush=True),
         has_room=lambda: has_room(folder, LEAST_ROOM),
+        improve=partial(_improve, project.key),
     )
+
+
+def _improve(key: str, title: str, story: str) -> str:
+    """Puts a fault of afk on afk's own board, if the owner has one, as an idea."""
+    own = Places.of(OWN_KEY)
+    if not own.board.exists():
+        return ""
+    with Board.open(own.board, own.backups) as board:
+        old = [n for n, t in board.tickets().items() if t.title == title]
+        number = old[0] if old else board.add(Ticket(0, title, story=story), f"afk in {key}")
+    return f"{OWN_KEY}-{number}"
+
+
+def _health(desk: Desk) -> None:
+    if desk.args.now:
+        found, _ = loop_of(desk).health.new_signs()
+        text = "\n".join(f"{s.text} ({', '.join(map(desk.name, s.tickets))})" for s in found)
+        desk.say([asdict(s) for s in found], text or "no new signs of trouble")
+        return
+    judged = desk.board.noted(SIGN)[-20:]
+    lines = [f"{e.at[:16]}  {e.detail['sign']}: {e.detail['verdict']}. {e.why}" for e in judged]
+    desk.say([asdict(e) for e in judged], "\n".join(lines) or "nothing was judged yet")
+
+
+def _lessons(desk: Desk) -> None:
+    for number, keep in ((desk.args.keep, True), (desk.args.drop, False)):
+        if number is not None:
+            text = judge(desk.board, number, OWNER, keep=keep)
+            desk.say({"number": number, "keep": keep}, f"{'kept' if keep else 'dropped'}: {text}")
+            return
+    found = all_lessons(desk.board)
+    words = {None: "proposed", True: "kept", False: "refused"}
+    lines = [f"{x.number:>3} {words[x.kept]:<9} {x.text}" for x in found]
+    desk.say([asdict(x) for x in found], "\n".join(lines) or "none yet")
 
 
 def _state(desk: Desk) -> Path:
@@ -347,8 +385,13 @@ def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # 
     talk_to = command(into, "coordinator", _coordinator, "open a coding tool and talk to it")
     talk_to.add_argument("tool", help="its name, or that of a provider in machine.toml")
     talk_to.add_argument("--first", action="store_true", help="talk about the product first")
+    health = command(into, "health", _health, "signs of trouble, and what came of them")
+    health.add_argument("--now", action="store_true", help="look now, without asking a model")
+    lessons = command(into, "lessons", _lessons, "what agents have learned about this project")
+    lessons.add_argument("--keep", type=int, metavar="N", help="tell it to the next agents")
+    lessons.add_argument("--drop", type=int, metavar="N", help="do not tell it any more")
     skills = into.add_parser("skills", help="write afk's skills for coding tools into a folder")
-    skills.add_argument("folder", type=Path, help="such as ~/.claude/skills or .agents/skills")
+    skills.add_argument("folder", type=Path, help="such as .agents/skills in the project")
     skills.set_defaults(alone=_skills)
     brief = command(into, "brief", _brief, "what the product is for, as the owner said it")
     brief.add_argument("--file", metavar="FILE", help="save this text; - for stdin")

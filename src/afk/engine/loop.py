@@ -58,8 +58,9 @@ from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
 from afk.engine import answers, prompts
 from afk.engine.base import MERGED, BaseBranch
 from afk.engine.checks import Checked
-from afk.engine.cost import RAN, WASTED
+from afk.engine.cost import RAN, WASTED, used
 from afk.engine.crew import Done, Nobody, Task
+from afk.engine.health import Health, Improve, lessons_for, propose
 from afk.engine.report import SPLIT, UNPROVEN
 from afk.machine.processes import end_left_over, goes_on
 from afk.providers.tool import Outcome
@@ -157,6 +158,7 @@ class Loop:
     clock: Callable[[], float] = time.time
     say: Callable[[str], None] = print
     forge: Forge | None = None
+    improve: Improve = lambda _title, _story: ""  # takes in faults of afk itself
     only_proofs: bool = False  # adds missing proofs to tickets and does nothing else
     guarded: tuple[str, ...] = ()  # more path patterns whose merge waits for the owner
     aside: Callable[[], None] = lambda: None  # done in each round and never waits
@@ -176,6 +178,10 @@ class Loop:
     _closing: dict[int, Future[int]] = field(default_factory=dict)
     _close_after: dict[int, float] = field(default_factory=dict)
     _closed: set[int] = field(default_factory=set)
+    health: Health = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.health = Health(self.board, self.crew, self.work.main, self.logs, self.clock)
 
     @property
     def project(self) -> Project:
@@ -238,6 +244,7 @@ class Loop:
             self._no_place &= set(ended)
         noticed = self._look_at_base() if start else False
         noticed = self._close_dropped() or noticed
+        noticed = (self._look_for_signs() if start else False) or noticed
         started = False
         for ticket, step in self.queue() if start else []:
             # One that was started a moment ago may be in the way now.
@@ -330,6 +337,14 @@ class Loop:
         if words:
             self.say(words)
         return bool(words)
+
+    def _look_for_signs(self) -> bool:
+        if self.only_proofs:
+            return False
+        found = self.health.look(self.project.health_hours, self._beside, self.improve)
+        for words in found:
+            self.say(words)
+        return bool(found)
 
     def _close_dropped(self) -> bool:
         """Closes the pull requests of tickets that were dropped, or split after work on them."""
@@ -533,7 +548,7 @@ class Loop:
         step = self.board.steps().get(number) or OpenStep(number, action)
         if spent := self._spent.pop(step.logs, None):
             role, done = spent
-            self.board.note(number, done.agent.name, WASTED, str(error)[:200], _used(role, done))
+            self.board.note(number, done.agent.name, WASTED, str(error)[:200], used(role, done))
         tries, now = step.tries, self.clock()
         if isinstance(error, Nobody):
             wait = NOBODY
@@ -682,13 +697,15 @@ class Loop:
 
     def _note_run(self, number: int, role: Role, done: Done, undo: Undo | None = None) -> None:
         self._spent.pop(str(done.logs), None)
-        detail = _used(role, done)
+        propose(self.board, number, done.agent.name, done.reply.text)
+        detail = used(role, done)
         said = {"undo": undo.value} if undo else {}
         self.board.note(number, done.agent.name, RAN, "", detail | said)
 
     def _write(self, ticket: Ticket, step: Step, s: Situation, logs: Path, tries: int) -> Work:
         n, text = ticket.number, prompts.ticket_text(ticket, self.name(ticket.number))
         text += self._earlier(ticket)
+        text += prompts.lessons(lessons_for(self.board, ticket))
         senior = step.action is Action.SENIOR_ATTEMPT
         devs, seniors = (self.project.roles.get(r, ()) for r in (Role.DEV, Role.SENIOR_DEV))
         strongest = max((c.level for c in (seniors if senior else devs)), default=1)
@@ -1151,6 +1168,7 @@ class Loop:
             whole = prompts.ticket_text(self.board.ticket(parent), self.name(parent))
             text += f"\n\nIt is one part of this bigger one. Work out only the part.\n\n{whole}"
             text += self._earlier(ticket)
+        text += prompts.lessons(lessons_for(self.board, ticket))
         text += prompts.product(self.board.brief())
         prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
         has = [c.id for c in ticket.criteria]
@@ -1398,19 +1416,6 @@ class Loop:
 
 def _last(events: Sequence[Entry], what: str) -> dict[str, object] | None:
     return next((e.detail for e in reversed(events) if e.what == what), None)
-
-
-def _used(role: Role, done: Done) -> dict[str, object]:
-    reply = done.reply
-    return {
-        "role": role.value,
-        "agent": vars(done.agent),
-        "tokens": [reply.input_tokens, reply.output_tokens],
-        "cached": reply.cached_tokens,
-        "seconds": round(done.seconds),
-        "prompt": done.prompt,
-        "logs": str(done.logs),
-    }
 
 
 def _findings(events: Sequence[Entry]) -> dict[str, str]:
