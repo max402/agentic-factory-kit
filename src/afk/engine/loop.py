@@ -18,7 +18,7 @@ from typing import Protocol
 from afk.board.form import from_data
 from afk.board.history import event_from_data
 from afk.board.store import HISTORY, Board, Decision, Entry, OpenStep
-from afk.config.project import Project
+from afk.config.project import Project, QaProfile
 from afk.domain.history import (
     AfkDecided,
     ArchitectReviewed,
@@ -27,6 +27,8 @@ from afk.domain.history import (
     Ci,
     Event,
     Grant,
+    QaRan,
+    QaResult,
     Reviewed,
     Senior,
     SeniorMoved,
@@ -41,11 +43,12 @@ from afk.domain.proofs import required_profiles
 from afk.domain.review import Status, Verdict, Word, blocks_anyway, dropped_causes, judge
 from afk.domain.review import answer_problems as problems_of
 from afk.domain.staffing import Candidate, independent
-from afk.domain.tickets import Kind, Lane, Method, Ticket
+from afk.domain.tickets import Criterion, Kind, Lane, Method, Ticket
 from afk.domain.undo import Act, Place, Undo, why_not, why_not_merge
 from afk.engine import answers, prompts
 from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
+from afk.engine.report import UNPROVEN
 from afk.machine.processes import end_left_over
 from afk.providers.tool import Outcome
 from afk.workspace.git import Workspace
@@ -54,11 +57,16 @@ WHO = "afk"
 CHECKED = "checked"  # board events that are no part of the history
 RAN = "ran"
 MERGED = "merged"
+SHOWN = 3000  # characters of what QA saw
+MOST_DEFECTS = 3  # of one run
 AWAY = (60, 300, 900, 3600)  # seconds until the next try when something cannot be reached
+AFTER_MERGE = 2 * 3600.0  # until a run on the merge commit is missed
 LATER = 30.0  # until CI is asked again
 NOBODY = 60.0  # until somebody may have room
 WORDS = {
     Action.WAIT: "checks",
+    Action.RUN_QA: "QA",
+    Action.VERIFY: "look after the merge",
     Action.SHAPE: "work it out",
     Action.SENIOR_ATTEMPT: "senior attempt",
     Action.ARCHITECT_REVIEW: "architect's review",
@@ -81,6 +89,7 @@ CLOSENESS = [
 HOLDS = {Verdict.SCOPE_HOLD, Verdict.EVIDENCE_HOLD, Verdict.AWAITING_SENIOR}
 OPEN = {State.BUILDING, State.CHECKING, State.REVIEWING, State.REPAIRING, State.MERGING}
 
+Turn = tuple[Signal | None, Signal]
 Apply = Callable[[], None]  # writes the result to the board
 Work = Callable[[], Apply]  # runs in a thread
 
@@ -98,6 +107,7 @@ class Forge(Protocol):
     def tell(self, number: int, words: Sequence[Word]) -> None: ...
     def ci(self, commit: str) -> tuple[Ci, str]: ...
     def merge(self, number: int, commit: str, title: str) -> str: ...
+    def proven(self, check: str, commit: str) -> tuple[bool | None, str]: ...
 
 
 class NothingCame(RuntimeError):
@@ -118,7 +128,8 @@ class Loop:
     crew: Starter
     work: Workspace
     logs: Path  # one folder for each run below it
-    check: Callable[[Path, Path], Checked]  # the checkout, the logs
+    # Commands, minutes, the checkout, the logs.
+    check: Callable[[Sequence[str], float, Path, Path], Checked]
     place: Place = field(default_factory=Place)
     clock: Callable[[], float] = time.time
     say: Callable[[str], None] = print
@@ -130,6 +141,7 @@ class Loop:
     _turn: Signal | None = None
     _no_place: set[int] = field(default_factory=set)
     _stale: set[int] = field(default_factory=set)  # asked about before the base branch moved
+    _merged_at: dict[str, float] = field(default_factory=dict)
     _checked: dict[str, Checked] = field(default_factory=dict)  # by commit, while CI runs
     _said: dict[int, str] = field(default_factory=dict)
 
@@ -206,8 +218,10 @@ class Loop:
         if step.action is Action.SHAPE:
             # An idea stays one until somebody wants it.
             return ticket.state is State.SHAPING and self.has_room()
-        if step.action in {Action.NOTHING, Action.RUN_QA}:
-            return False  # QA is not built yet
+        if step.action is Action.RUN_QA:
+            return self._can_try(step.qa_profile)
+        if step.action is Action.NOTHING:
+            return False
         if step.action is Action.BUILD and ticket.state is State.READY:
             return self.has_room() and not self._in_the_way(ticket, tickets)
         return True
@@ -257,8 +271,8 @@ class Loop:
             return f"waits for {', '.join(map(self.name, others))}, which change the same files"
         if got.action is Action.SHAPE and ticket.state is State.IDEA:
             return "an idea; `--state shaping` makes afk work it out"
-        if got.action is Action.RUN_QA:
-            return f"{got.reason}; afk cannot do this step yet"
+        if got.action is Action.RUN_QA and not self._can_try(got.qa_profile):
+            return f"nobody can run the QA profile {got.qa_profile}; see [qa] and [roles]"
         if got.action is Action.WAIT and got.waiting is Waiting.DEPENDENCIES:
             return f"waits for {', '.join(map(self.name, open_blockers(ticket, tickets)))}"
         return f"{WORDS.get(got.action, got.action)}: {got.reason}"
@@ -270,11 +284,10 @@ class Loop:
         at_once = {
             Action.RAISE_LANE: self._raise_lane,
             Action.PARK: self._park,
-            Action.VERIFY: self._finish,
         }
         try:
             with self.board.write():
-                if step.action is Action.VERIFY or step.action not in at_once:
+                if step.action not in at_once:
                     self._enter(ticket, step)
                 if act := at_once.get(step.action):
                     act(self.board.ticket(number), step)
@@ -314,6 +327,10 @@ class Loop:
             return self._architect(ticket, s, logs)
         if step.action is Action.SHAPE:
             return self._shape(ticket, logs)
+        if step.action is Action.RUN_QA:
+            return self._run_qa(ticket, step, s, logs)
+        if step.action is Action.VERIFY:
+            return self._verify(ticket, logs)
         if step.action is Action.DECIDE:
             return self._decide(ticket, step, logs, tries)
         if step.action is Action.ASK_OWNER:
@@ -361,6 +378,9 @@ class Loop:
             self.board.note(number, WHO, "failed", f"{action}: {error}", detail)
             if tries >= MOST_TRIES and action in WRITING:
                 self._give_up(number, action, str(error))
+                return
+            if tries >= MOST_TRIES and action in {Action.RUN_QA, Action.VERIFY}:
+                self._nothing_seen(number, action, str(error))
                 return
             if tries >= MOST_TRIES and action is Action.SHAPE:
                 with self.board.write():
@@ -448,16 +468,13 @@ class Loop:
         number = self.board.put_decision(question)
         self.say(f"{self.name(ticket.number)}: decision {number} waits for you: {step.reason}")
 
-    def _finish(self, ticket: Ticket, step: Step) -> None:
-        # The merge commit has exactly the files that were checked, so nothing is run again.
-        later = [c.id for c in ticket.criteria if c.proof and c.proof.method is Method.AFTER_MERGE]
-        why = f"still to be seen: {', '.join(later)}" if later else step.reason
-        self.board.move(ticket.number, State.DONE, WHO, why)
-        self.work.remove(ticket.number)
+    def _finish(self, n: int, why: str) -> None:
+        self.board.move(n, State.DONE, WHO, why)
+        self.work.remove(n)
 
     # ------------------------------------------------------------------------ with a run
 
-    def _run(self, task: Task, turn: tuple[Signal | None, Signal]) -> Done:
+    def _run(self, task: Task, turn: Turn) -> Done:
         """Runs an agent. Those that were started earlier look for a place first."""
         before, mine = turn
         try:
@@ -475,7 +492,7 @@ class Loop:
             raise NothingCame(f"{done.agent.name}: {reply.error or reply.outcome}")
         return done
 
-    def _next_turn(self) -> tuple[Signal | None, Signal]:
+    def _next_turn(self) -> Turn:
         before, self._turn = self._turn, Signal()
         return before, self._turn
 
@@ -583,7 +600,7 @@ class Loop:
             own = Checked(Ci.NONE)
             if self.project.checks:
                 with self.work.unchanged(ticket.number):
-                    own = self.check(path, logs)
+                    own = self.check(self.project.checks, self.project.check_minutes, path, logs)
         if not self.forge:
             return own
         number = self.forge.publish(self.work.branch(ticket.number), self._title(ticket), ticket)
@@ -624,6 +641,153 @@ class Loop:
             out.append(Word(f"{events[0].ticket}-{commit[:12]}", commit, True, said))  # noqa: FBT003
         return out
 
+    # ------------------------------------------------------------------------------- QA
+
+    def _can_try(self, name: str) -> bool:
+        profile = self.project.qa.get(name)
+        return bool(profile and (not profile.task or self.project.roles.get(Role.QA)))
+
+    def _try(
+        self, ticket: Ticket, profile: QaProfile, asked: Sequence[Criterion], logs: Path, turn: Turn
+    ) -> tuple[answers.Tried, Done | None]:
+        """Runs the profile in the ticket's checkout. Whatever it leaves there is thrown away."""
+        n, path = ticket.number, self.work.path(ticket.number)
+        output = ""
+        with self.work.unchanged(n):
+            if profile.command:
+                ran = self.check((profile.command,), profile.minutes, path, logs / "command")
+                if ran.ci is Ci.ENVIRONMENT:
+                    raise Away(ran.output)
+                output, count = ran.output, answers.count_tests(ran.output)
+                if ran.ci is Ci.FAILED or not profile.task:
+                    failed = int(ran.ci is Ci.FAILED)
+                    result = QaResult.FAIL if failed else QaResult.PASS
+                    return answers.Tried(result, count, failed, output), None
+            text = prompts.ticket_text(ticket, self.name(n))
+            listed = [f"{c.id}: {c.text}" for c in asked]
+            prompt = prompts.qa(text, profile.task, listed, output)
+            done = self._run(Task(Role.QA, prompt, path, 1, (), logs), turn)
+        return answers.read_tried(done.reply.text, [c.id for c in asked]), done
+
+    def _run_qa(self, ticket: Ticket, step: Step, s: Situation, logs: Path) -> Work:
+        n, commit, turn = ticket.number, s.record.commit, self._next_turn()
+        profile = self.project.qa[step.qa_profile]
+        asked = [
+            c for c in ticket.criteria
+            if c.proof and c.proof.method is Method.QA and c.proof.name == profile.name
+        ]  # fmt: skip
+
+        def work() -> Apply:
+            try:
+                self.work.prepare(n)
+                tried, done = self._try(ticket, profile, asked, logs, turn)
+            finally:
+                turn[1].set()
+
+            def apply() -> None:
+                if done:
+                    self._note_run(n, Role.QA, done)
+                event = QaRan(profile.name, tried.result, commit, tried.passed, tried.failed)
+                who = done.agent.name if done else WHO
+                self.board.happened(n, who, event, tried.text[-SHOWN:])
+                self._add_defects(ticket, tried.defects, who)
+
+            return apply
+
+        return work
+
+    def _add_defects(self, ticket: Ticket, defects: Sequence[str], who: str) -> None:
+        """Ideas, because QA may be wrong and the ticket did not ask for it."""
+        for text in defects[:MOST_DEFECTS]:
+            title = text.splitlines()[0][:80]
+            found = Ticket(0, title, Kind.BUG, story=text, discovered_from=ticket.number)
+            self.board.add(found, who, f"seen while trying {self.name(ticket.number)}")
+
+    def _verify(self, ticket: Ticket, logs: Path) -> Work:
+        """What can be seen only on the merge commit. It holds up nobody."""
+        n, turn = ticket.number, self._next_turn()
+        late = [c for c in ticket.criteria if c.proof and c.proof.method is Method.AFTER_MERGE]
+        commit = str((_last(self.board.events(n), MERGED) or {}).get("commit") or "")
+
+        def work() -> Apply:
+            seen: list[tuple[Criterion, bool | None, str]] = []
+            defects: tuple[str, ...] = ()
+            done = None
+            try:
+                if late:
+                    self.work.prepare(n)
+                    self.work.show(n, commit)
+                for c in late:
+                    good, said = self._after_merge(c, commit)
+                    if good is None and (profile := self._late_profile(c)):
+                        tried, done = self._try(ticket, profile, [c], logs, turn)
+                        said, defects = tried.text, tried.defects
+                        good = {QaResult.PASS: True, QaResult.FAIL: False}.get(tried.result)
+                    seen.append((c, good, said))
+            finally:
+                turn[1].set()
+
+            def apply() -> None:
+                if done:
+                    self._note_run(n, Role.QA, done)
+                self._add_defects(ticket, defects, done.agent.name if done else WHO)
+                self._verified(ticket, seen)
+
+            return apply
+
+        return work
+
+    def _after_merge(self, criterion: Criterion, commit: str) -> tuple[bool | None, str]:
+        check = criterion.proof.name if criterion.proof else ""
+        if not self.forge or check in self.project.qa:
+            return None, "nobody can look at it"
+        good, said = self.forge.proven(check, commit)
+        since = self._merged_at.setdefault(commit, self.clock())
+        if good is False and self.clock() - since < AFTER_MERGE:
+            raise Later(f"{criterion.id}: {said}")  # its run may not have ended or begun
+        return good, said
+
+    def _late_profile(self, criterion: Criterion) -> QaProfile | None:
+        name = criterion.proof.name if criterion.proof else ""
+        if name in self.project.qa:
+            return self.project.qa[name] if self._can_try(name) else None
+        if not self.project.roles.get(Role.QA):
+            return None
+        return QaProfile(name or "after the merge", task=name or "look at what the merge changed")
+
+    def _verified(self, ticket: Ticket, seen: Sequence[tuple[Criterion, bool | None, str]]) -> None:
+        n, words = ticket.number, []
+        for c, good, said in seen:
+            state = {True: "proven", False: "not met", None: "not seen"}[good]
+            words.append(f"{c.id} {state}")
+            if good is True:
+                self.board.note(n, WHO, "proven", f"{c.id}: {said[-SHOWN:]}")
+                continue
+            self.board.note(n, WHO, UNPROVEN, f"{c.id} {state} after the merge: {said[-SHOWN:]}")
+            if good is False:
+                story = f"After the merge of {self.name(n)} this is not so: {c.text}\n\n{said}"
+                title = f"{ticket.title}: {c.id} is not met after the merge"
+                bug = Ticket(0, title, Kind.BUG, story=story, discovered_from=n)
+                made = self.board.add(bug, WHO)
+                if not ticket.discovered_from:  # else one bug could breed the next without an end
+                    self.board.move(made, State.SHAPING, WHO, "a bug in the product")
+        self._finish(n, "; ".join(words) or "merged")
+
+    def _nothing_seen(self, n: int, action: Action, why: str) -> None:
+        with self.board.write():
+            self.board.end_step(n)
+            ticket = self.board.ticket(n)
+            if action is Action.VERIFY:
+                late = [
+                    c for c in ticket.criteria if c.proof and c.proof.method is Method.AFTER_MERGE
+                ]
+                self._verified(ticket, [(c, None, why) for c in late])
+                return
+            step = next_step(self.situation(ticket, self.board.tickets()))
+            commit = add_up(self.board.history(n)).commit
+            event = QaRan(step.qa_profile, QaResult.MISSING, commit)
+            self.board.happened(n, WHO, event, why)
+
     def _authors(self, events: Sequence[Entry]) -> tuple[Candidate, ...]:
         wrote = {Role.DEV.value, Role.SENIOR_DEV.value}
         found = [e.detail["agent"] for e in events if e.what == RAN and e.detail["role"] in wrote]
@@ -637,6 +801,9 @@ class Loop:
         texts = _findings(events)
         listed = [f"{i}: {texts.get(i, '')}" for i in known]
         output = str((_last(events, CHECKED) or {}).get("output") or "")
+        for profile, ran in record.qa.items():
+            said = next(e.why for e in reversed(events) if _is_qa(e, profile))
+            output += f"\n\nQA profile {profile}: {ran.result}\n{said}"
         last = _last_reviewed(events)
         turn = self._next_turn()
 
@@ -729,7 +896,12 @@ class Loop:
         n, turn = ticket.number, self._next_turn()
         last = self.board.events(n)[-1]
         wrong = last.why if last.what == "failed" else ""
-        prompt = prompts.shape(prompts.ticket_text(ticket, self.name(n)), wrong)
+        profiles = {
+            name: p.task or f"runs `{p.command}`"
+            for name, p in self.project.qa.items()
+            if self._can_try(name)
+        }
+        prompt = prompts.shape(prompts.ticket_text(ticket, self.name(n)), wrong, profiles)
 
         def work() -> Apply:
             try:
@@ -739,6 +911,10 @@ class Loop:
                 raise
             done = self._run(Task(Role.ANALYST, prompt, path, 1, (), logs), turn)
             shaped = answers.read_shape(done.reply.text)
+            fields = from_data(shaped.fields)
+            wanted = required_profiles(fields["criteria"])  # type: ignore[arg-type]
+            if unknown := [p for p in wanted if p not in profiles]:
+                raise answers.BadAnswerError(f"there is no QA profile {', '.join(unknown)}")
             return lambda: self._shaped(n, done, shaped)
 
         return work
@@ -873,6 +1049,13 @@ def _failed_output(events: Sequence[Entry], commit: str) -> str:
     last = _last(events, CHECKED) or {}
     failed = last.get("commit") == commit and last.get("ci") == Ci.FAILED.value
     return str(last.get("output") or "") if failed else ""
+
+
+def _is_qa(entry: Entry, profile: str) -> bool:
+    event = entry.detail.get("event")
+    return (
+        isinstance(event, dict) and event["type"] == QaRan.__name__ and event["profile"] == profile
+    )
 
 
 def _last_reviewed(events: Sequence[Entry]) -> str:

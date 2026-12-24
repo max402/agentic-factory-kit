@@ -1,12 +1,11 @@
 """Runs the project's checks. They start code that an agent wrote, so they run in a box too."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from afk.config.machine import Machine, machine_file, state_folder
-from afk.config.project import Project
 from afk.domain.history import Ci
 from afk.machine.processes import run_logged
 from afk.machine.slots import INSIDE, slot
@@ -23,7 +22,12 @@ class Checked:
 
 
 def run_checks(
-    project: Project, machine: Machine, env: Mapping[str, str], folder: Path, logs: Path
+    machine: Machine,
+    env: Mapping[str, str],
+    commands: Sequence[str],
+    minutes: float,
+    folder: Path,
+    logs: Path,
 ) -> Checked:
     """One after the other until one fails. Takes a place among the heavy jobs."""
     logs.mkdir(parents=True, exist_ok=True)
@@ -43,11 +47,11 @@ def run_checks(
     child = {k: env[k] for k in (*KEEP, "PATH") if env.get(k)} | NO_GIT_LOGIN
     child |= {INSIDE: "1", "CI": "1", "GH_CONFIG_DIR": str(own / "no-login")}
     with slot(state_folder(env) / "slots", "heavy", machine.heavy_jobs, wait=1.0):
-        for command in project.checks:
+        for command in commands:
             with (logs / "output.log").open("a", encoding="utf-8") as out:
                 out.write(f"$ {command}\n")
             inside = box.wrap(["/bin/sh", "-c", command])
-            code = run_logged(inside, folder, child, logs, project.check_minutes * 60)
+            code = run_logged(inside, folder, child, logs, minutes * 60)
             if code != 0:
                 why = f"ended with {code}" if code is not None else "took too long"
                 return Checked(Ci.FAILED, f"{_tail(logs)}\n[{command}: {why}]")

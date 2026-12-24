@@ -27,7 +27,8 @@ from afk.providers.tool import (
     served,
 )
 
-WRITES = {Role.DEV, Role.SENIOR_DEV}  # all others only read
+WRITES = {Role.DEV, Role.SENIOR_DEV}
+COMMANDS = WRITES | {Role.QA}  # may run programs in the checkout; all others only read
 
 
 class Nobody(RuntimeError):
@@ -68,7 +69,7 @@ class Crew:
         self, role: Role, level: int = 1, authors: Collection[Candidate] = ()
     ) -> list[Candidate]:
         pool = able(self.project.roles.get(role, ()), level)
-        if role in WRITES:
+        if role in COMMANDS:
             pool = [c for c in pool if tool_of(self.provider(c)).can_write]
         return reviewers(pool, authors) if authors else pool
 
@@ -119,7 +120,7 @@ class Crew:
         moment = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.clock()))
         name = f"{moment}-{task.role}-{uuid.uuid4().hex[:6]}"
         logs = task.logs or self.state / "runs" / name
-        folder, writes = task.folder.resolve(), task.role in WRITES
+        folder, writes = task.folder.resolve(), task.role in COMMANDS
         private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
         return Job(task.prompt, agent.model, folder, logs, agent.effort, writes, private)
 
@@ -167,7 +168,7 @@ class Crew:
                 found += self._wrong_model(agent, models)
         used = {a.name for pool in self.project.roles.values() for a in pool}
         found += [f"{a.name} has no role" for a in agents if a.name not in used]
-        for role in sorted(WRITES):
+        for role in sorted(COMMANDS):
             found += [
                 f"{a.name}: {a.provider} may not write code, so it cannot be a {role}"
                 for a in self.project.roles.get(role, ())

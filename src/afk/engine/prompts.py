@@ -1,6 +1,6 @@
 """What the agents are told. Short, because every agent also gets the ticket."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from afk.domain.tickets import Ticket
 
@@ -105,6 +105,28 @@ Name everything that blocks now, because later reviews only look at the repairs.
 {REVIEW_ANSWER}"""
 
 
+def qa(ticket: str, task: str, criteria: Iterable[str], output: str) -> str:
+    asked = "\n".join(f"- {c}" for c in criteria)
+    printed = f"\n## What the test command printed\n\n```\n{output}\n```\n" if output else ""
+    return f"""You are QA. Try the product in the current folder the way a user would, and say
+what you really saw. Reading the code proves nothing. Run it: {task}
+
+Check these:
+{asked}
+
+Then try what a user might do wrong around it for a few minutes. Change no file of the project.
+Files that you make for a trial are thrown away. "blocked" means that you could not try it.
+{printed}
+{ticket}
+
+{_RULES}
+
+End your answer with this JSON object. `defects` are real faults besides the criteria, each with
+the steps to see it; leave it empty if there are none:
+{{"checks": [{{"id": "AC1", "result": "pass" | "fail" | "blocked", "how": "what you ran and saw"}}],
+ "defects": ["..."]}}"""
+
+
 def architect(ticket: str, diff: str) -> str:
     return f"""You keep the design of this project. A reviewer has approved the change below against
 its ticket. Look only at the design: does it fit the structure that is there, does it add a second
@@ -128,7 +150,14 @@ End your answer with this JSON object:
  "can_be_undone": "yes" | "no" | "unsure"}}"""
 
 
-def shape(ticket: str, wrong: str) -> str:
+def shape(ticket: str, wrong: str, profiles: Mapping[str, str]) -> str:
+    qa = ""
+    if profiles:
+        listed = "".join(f'\n  - "{name}": {what}' for name, what in profiles.items())
+        qa = f"""
+  "qa" with the name of a profile, only for what a test cannot show but somebody sees who uses the
+  product. "after_merge" with such a name for what can be seen only after the merge; its text then
+  ends with "(after merge)", and at most one criterion may be of that kind. The profiles:{listed}"""
     again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
     return f"""Turn this wish into a ticket that a developer can build without asking. Look at the
 code in the current folder first. Keep what the ticket already says, the owner's words above all.
@@ -138,7 +167,8 @@ criteria without listing them. Choose nothing where the owner has spoken.
 {again}
 - `story`: who wants what, and why.
 - `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
-  "ci" with the name of the test that will show it, or "diff" for texts that only have to be there.
+  "ci" with the name of the test that will show it, or "diff" for texts that only have to be
+  there.{qa}
 - `size`: "XS", "S" or "M". If the wish is bigger, take the first useful part and put the rest under
   `out_of_scope`.
 - `level`: 1 for plain work, 2 for work across parts, 3 for hard problems.

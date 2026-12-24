@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from afk.config.machine import Machine, Provider, load_machine, parse_machine
-from afk.config.project import ConfigError, Project, parse
+from afk.config.project import ConfigError, Project, QaProfile, parse
 from afk.config.write import project_text, provider_text
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
@@ -72,6 +72,7 @@ def test_what_is_written_reads_the_same() -> None:
         ("legal/*",),
         ("make test",),
         5,
+        {"smoke": QaProfile("smoke", "make smoke", "Look at it", 7)},
         {"good first issue": 1},
         {"small": SMALL, "big-low": BIG, "über": SMALL.__class__("über", "m", 2, "", "p")},
         {Role.DEV: (SMALL,), Role.QA: ()},

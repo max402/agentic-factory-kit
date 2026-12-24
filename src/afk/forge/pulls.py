@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from afk.domain.history import Ci
+from afk.domain.proofs import CiJob, WorkflowRun, after_merge_result
 from afk.domain.review import Word
 from afk.domain.tickets import Ticket
 from afk.forge.app import Call, NotFoundError, RefusedError
@@ -144,6 +145,28 @@ class Pulls:
             if pull["head"]["sha"] != commit or pull.get("mergeable_state") in {"behind", "dirty"}:
                 return ""
             raise
+
+    def proven(self, check: str, commit: str) -> tuple[bool | None, str]:
+        """Whether the runs on the merge commit prove it. None: they do not speak of it."""
+        path = f"/actions/runs?head_sha={commit}&per_page=100"
+        found = self.writer("GET", self._at(path), None)["workflow_runs"]
+        runs = [
+            WorkflowRun(
+                r["name"], r["event"], r["conclusion"] or r["status"], r.get("html_url", "")
+            )
+            for r in found
+        ]
+        jobs = [
+            CiJob(j["name"], j["conclusion"] or "")
+            for r in found
+            for j in self.writer(
+                "GET", self._at(f"/actions/runs/{r['id']}/jobs?per_page=100"), None
+            )["jobs"]
+        ]
+        named = {j.name.strip().lower() for j in jobs}
+        if not check.startswith("run ") and check.strip().lower() not in named:
+            return None, f"no CI job is called {check}"
+        return after_merge_result(check, jobs, runs)
 
     def _at(self, path: str) -> str:
         return f"/repos/{self.repo}{path}"

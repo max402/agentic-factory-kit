@@ -154,11 +154,11 @@ def test_slots_limit_an_own_server_and_not_a_plan(world: World) -> None:
 
 def test_an_open_box_stops_the_start(world: World) -> None:
     (Path(world.env["HOME"]) / ".codex").mkdir()  # the fake tool has no sandbox of its own
-    crew = world.crew({Role.DEV: (B,), Role.QA: (C,)}, accepted_gaps=frozenset())
+    crew = world.crew({Role.DEV: (B,), Role.ANALYST: (C,)}, accepted_gaps=frozenset())
     with pytest.raises(Nobody, match="b: its box is not closed, see afk doctor: files, write"):
         crew.start(world.task())
     with pytest.raises(Nobody, match="c: its box is not closed, see afk doctor: files"):
-        crew.start(world.task(Role.QA))
+        crew.start(world.task(Role.ANALYST))
     assert "b as dev: files is open: " in crew.open_boxes(world.work)[0]
 
 

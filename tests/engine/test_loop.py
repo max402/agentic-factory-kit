@@ -134,7 +134,13 @@ class Outside:
 
     # -- the checks
 
-    def check(self, _: Path, __: Path) -> Checked:
+    def show(self, *_: object) -> None: ...
+
+    @staticmethod
+    def path(n: int) -> Path:
+        return Path(str(n))
+
+    def check(self, *_: object) -> Checked:
         self.may_die()
         self.now += 60
         roll = self.luck.random()

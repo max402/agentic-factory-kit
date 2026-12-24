@@ -66,13 +66,16 @@ class World:
         self.board, self.now, self.team = board, 0.0, Team()
         self.work = practice(folder)
         self.github = FakeGithub(folder / "origin.git")
-        writer, reviewer = self.github.as_app("writer"), self.github.as_app("reviewer")
         self.loop = Loop(
             board, self.team, self.work, folder / "runs",
             lambda *_: Checked(Ci.GREEN, "own checks passed"),
             Place(public=False), clock=lambda: self.now, say=lambda _: None,
-            forge=Pulls("someone/shop", "main", writer, reviewer, lambda: self.now),
+            forge=self.pulls(),
         )  # fmt: skip
+
+    def pulls(self) -> Pulls:
+        writer, reviewer = self.github.as_app("writer"), self.github.as_app("reviewer")
+        return Pulls("someone/shop", "main", writer, reviewer, lambda: self.now)
 
     def add(self, n: int, **more: object) -> int:
         return self.board.add(ticket(n, **more), "me")

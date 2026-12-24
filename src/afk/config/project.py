@@ -23,6 +23,7 @@ KNOWN: dict[str, set[str] | None] = {
     "checks": {"commands", "minutes"},
     "import": {"levels"},
     "roles": {"analyst", "architect", "dev", "senior_dev", "reviewer", "qa"},
+    "qa": None,  # the owner names the profiles
     "agents": None,  # the owner names them
 }
 MAX_LEVEL = 5  # tickets need 1 to 3; more is for reviewers of the strongest authors
@@ -33,6 +34,16 @@ _NAME = re.compile(r"\w[\w.:/\[\]-]*")  # never starts with a dash: it becomes a
 
 class ConfigError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class QaProfile:
+    """One way to try the product. With both, the agent gets to see what the command printed."""
+
+    name: str
+    command: str = ""  # its output must say how many tests ran
+    task: str = ""  # what an agent with the role qa does to try it
+    minutes: float = 15
 
 
 @dataclass(frozen=True)
@@ -49,6 +60,7 @@ class Project:
     cannot_undo: tuple[str, ...] = ()  # and those whose merge waits for the owner
     checks: tuple[str, ...] = ()  # shell commands that must pass on every commit
     check_minutes: float = 30
+    qa: Mapping[str, QaProfile] = field(default_factory=dict)
     levels: Mapping[str, int] = field(default_factory=dict)
     agents: Mapping[str, Candidate] = field(default_factory=dict)
     # Who may work in a role, in the owner's order of preference.
@@ -136,10 +148,29 @@ def parse(doc: Mapping[str, object]) -> Project:
         _texts(tables["paths"], "paths", "cannot_undo"),
         _texts(tables["checks"], "checks", "commands"),
         minutes,
+        {name: _qa(name, table) for name, table in tables["qa"].items()},
         _levels(_table(tables["import"], "levels")),
         agents,
         {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
     )
+
+
+def _qa(name: str, table: object) -> QaProfile:
+    where = f"qa.{name}"
+    if not isinstance(table, dict) or not _NAME.fullmatch(name):
+        raise ConfigError("write a QA profile as [qa.NAME]")
+    if unknown := table.keys() - {"command", "task", "minutes"}:
+        raise ConfigError(f"unknown settings: {', '.join(f'{where}.{u}' for u in sorted(unknown))}")
+    command, task, minutes = (
+        table.get("command", ""),
+        table.get("task", ""),
+        table.get("minutes", 15),
+    )
+    if not isinstance(command, str) or not isinstance(task, str) or not (command or task):
+        raise ConfigError(f"{where} needs a command, a task or both")
+    if not isinstance(minutes, int | float) or isinstance(minutes, bool) or minutes <= 0:
+        raise ConfigError(f"{where}.minutes must be a number above 0")
+    return QaProfile(name, command, task, minutes)
 
 
 def _flag(policy: Mapping[str, object], name: str) -> bool:

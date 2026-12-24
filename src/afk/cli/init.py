@@ -15,7 +15,7 @@ from afk.config.write import project_text, provider_text
 from afk.domain.lanes import AUTO_MERGE
 from afk.domain.lifecycle import Role
 from afk.domain.staffing import Candidate
-from afk.engine.crew import WRITES, Crew
+from afk.engine.crew import COMMANDS, Crew
 from afk.forge.github import repo_of
 from afk.providers.catalog import FOR_SERVERS, HOSTED, SERVED_LEVEL, TOOLS, WANTED, tool_of
 from afk.providers.tool import ToolError, environment, program, served
@@ -174,7 +174,7 @@ class Guide:
             if not all(n.isdecimal() and 1 <= int(n) <= len(options) for n in numbers):
                 continue
             chosen = list(dict.fromkeys(options[int(n) - 1] for n in numbers))
-            readers = [o.model for o in chosen if role in WRITES and not self._can_write(o)]
+            readers = [o.model for o in chosen if role in COMMANDS and not self._can_write(o)]
             if not readers:
                 break
             self.say(f"  {', '.join(readers)} may only read, so it cannot be a {role.value}")

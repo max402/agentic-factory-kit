@@ -31,6 +31,9 @@ def project_text(project: Project) -> str:
     ):
         if body:
             blocks.append((head, body))
+    for profile in project.qa.values():
+        body = {"command": profile.command, "task": profile.task, "minutes": profile.minutes}
+        blocks.append((f"[qa.{_key(profile.name)}]", {k: v for k, v in body.items() if v}))
     if project.levels:
         blocks.append(("[import.levels]", project.levels))
     if project.roles:

@@ -1,11 +1,12 @@
 """Reads what agents answer. Each ends its answer with one JSON object of a fixed form."""
 
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from afk.domain.history import Grant
+from afk.domain.history import Grant, QaResult
 from afk.domain.review import Answer, Cause, Disposition, Status
 from afk.domain.undo import Undo
 
@@ -119,6 +120,49 @@ def read_choice(text: str) -> Choice:
         tuple(str(o) for o in data.get("options") or ()),
         str(data.get("answer") or ""),
     )
+
+
+@dataclass(frozen=True)
+class Tried:
+    """What QA saw."""
+
+    result: QaResult
+    passed: int
+    failed: int
+    text: str
+    defects: tuple[str, ...] = ()  # besides what was asked
+
+
+def read_tried(text: str, asked: Sequence[str]) -> Tried:
+    data = last_object(text)
+    try:
+        checks = {str(c["id"]): (str(c["result"]), str(c["how"])) for c in data["checks"]}
+        defects = tuple(str(d) for d in data.get("defects") or ())
+    except (KeyError, TypeError, AttributeError) as error:
+        raise BadAnswerError(f"the QA answer does not have the form: {error!r}") from error
+    if missing := [i for i in asked if i not in checks]:
+        raise BadAnswerError(f"QA says nothing about {', '.join(missing)}")
+    if odd := {r for r, _ in checks.values()} - {"pass", "fail", "blocked"}:
+        raise BadAnswerError(f"{', '.join(sorted(odd))} is no result")
+    results = [r for r, _ in checks.values()]
+    passed, failed = results.count("pass"), results.count("fail")
+    result = (
+        QaResult.FAIL if failed else QaResult.PASS if passed == len(results) else QaResult.MISSING
+    )
+    said = "\n".join(f"{i}: {r}, {how}" for i, (r, how) in checks.items())
+    return Tried(result, passed, failed, said, defects)
+
+
+# How test tools say how many tests ran, and how many of them failed.
+_RAN = re.compile(
+    r"(?:Ran|Executed) (\d+) tests?|(\d+) (?:tests? )?pass(?:ed|ing)?\b|Tests run: (\d+)"
+    r"|test result: ok\. (\d+) passed",
+    re.IGNORECASE,
+)
+
+
+def count_tests(output: str) -> int:
+    return max((int(next(g for g in m.groups() if g)) for m in _RAN.finditer(output)), default=0)
 
 
 SHAPED = ("story", "tasks", "criteria", "out_of_scope", "files", "size", "level", "lane")

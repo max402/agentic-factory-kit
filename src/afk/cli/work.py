@@ -57,7 +57,7 @@ def loop_of(desk: Desk) -> Loop:
         Crew(project, machine, os.environ),
         work,
         _state(desk) / "runs",
-        partial(run_checks, project, machine, os.environ),
+        partial(run_checks, machine, os.environ),
         # Without a repository on GitHub nothing gets public. With one, `run` looks.
         Place(bool(project.repo), project.public_ok, project.deploys),
         forge=pulls,

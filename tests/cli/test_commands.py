@@ -1,7 +1,6 @@
 import json
 import subprocess
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,7 +8,6 @@ import pytest
 from afk.board.form import to_data
 from afk.cli.main import main
 from afk.config.machine import Machine
-from afk.config.project import Project
 from afk.domain.history import Ci
 from afk.engine import checks
 from afk.engine.checks import run_checks
@@ -89,13 +87,12 @@ def test_checks_stop_at_the_first_that_fails(
     monkeypatch.setattr(checks, "SANDBOX", Path("/bin/sh"))
     monkeypatch.setattr(Box, "wrap", lambda _, command: list(command))
     env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
-    project = Project("SHOP", checks=("echo one", "echo two; exit 3", "echo three"))
-    got = run_checks(project, Machine(), env, tmp_path, tmp_path / "logs")
+    commands = ("echo one", "echo two; exit 3", "echo three")
+    got = run_checks(Machine(), env, commands, 1, tmp_path, tmp_path / "logs")
     assert got.ci is Ci.FAILED
     assert "two" in got.output
     assert "ended with 3" in got.output
     assert "three" not in got.output
-    slow = replace(project, checks=("sleep 5",), check_minutes=0.01)
-    assert "took too long" in run_checks(slow, Machine(), env, tmp_path, tmp_path / "l2").output
-    good = replace(project, checks=("true",))
-    assert run_checks(good, Machine(), env, tmp_path, tmp_path / "l3").ci is Ci.GREEN
+    slow = run_checks(Machine(), env, ("sleep 5",), 0.01, tmp_path, tmp_path / "l2")
+    assert "took too long" in slow.output
+    assert run_checks(Machine(), env, ("true",), 1, tmp_path, tmp_path / "l3").ci is Ci.GREEN

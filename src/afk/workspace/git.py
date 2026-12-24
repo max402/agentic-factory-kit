@@ -103,6 +103,10 @@ class Workspace:
             self._git(self.main, "branch", "-D", self.branch(ticket))
         return True
 
+    def show(self, ticket: int, commit: str) -> None:
+        """Puts another commit into the checkout, to look at. The branch stays where it is."""
+        self._git(self.path(ticket), "checkout", "-q", "--detach", commit)
+
     @contextmanager
     def unchanged(self, ticket: int) -> Iterator[None]:
         """Takes back what a program leaves in the checkout, if everything was committed before."""
