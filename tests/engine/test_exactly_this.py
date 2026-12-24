@@ -11,9 +11,12 @@ import pytest
 from afk.board.store import Board
 from afk.domain.lifecycle import Role, State
 from afk.domain.staffing import Candidate
+from afk.domain.tickets import Lane, Ticket
+from afk.engine.answers import BadAnswerError, Part, count_tests, last_object
 from afk.engine.crew import Done, Task
 from afk.providers.tool import Outcome, Reply
 from afk.workspace.git import RemoteAwayError, Workspace
+from tests.engine.test_loop import ticket
 from tests.engine.test_pulls import World
 from tests.workspace.test_git import git
 
@@ -224,3 +227,77 @@ def test_a_stranger_on_the_branch_does_not_hold_the_ticket_without_a_word(world:
     world.run()
     assert world.board.ticket(n).state is State.PARKED
     assert "merge" in world.board.events(n)[-1].why
+
+
+def test_a_review_may_not_put_off_what_is_proven_before_the_merge(world: World) -> None:
+    n = world.add(1)
+
+    def agents(task: Task, start: Start) -> Done:
+        done = start(task, lambda: None)
+        if task.role is not Role.REVIEWER:
+            return done
+        answer = json.loads(done.reply.text)
+        answer["criteria"][0]["status"] = "after_merge"
+        return replace(done, reply=replace(done.reply, text=json.dumps(answer)))
+
+    around(world, agents)
+    world.run()
+    assert world.board.ticket(n).state is State.PARKED
+
+
+def test_an_answer_that_is_cut_off_is_not_replaced_by_its_draft() -> None:
+    draft = '{"approved": true, "findings": [], "can_be_undone": "yes"}'
+    assert last_object(f"{draft}\nThat is all, see {{x}} in the file.")["approved"]
+    for cut in ('{"approved": false, "findings": ["it deletes', '{"approved": false,'):
+        with pytest.raises(BadAnswerError, match="cut off"):
+            last_object(f"{draft}\nNo, wait:\n{cut}")
+
+
+def test_checks_count_as_tests() -> None:
+    assert count_tests("scenario: result=pass checks=12\nsmoke passed") == 12
+
+
+def test_a_checkout_that_was_never_finished_is_made_again(world: World) -> None:
+    work, git_folder = world.work, world.work.main / ".git" / "worktrees" / "7"
+    path = work.prepare(7)
+    (path / "a.txt").unlink()
+    (git_folder / "locked").write_text("initializing")
+    assert (work.prepare(7) / "a.txt").exists()
+    (path / "mine.txt").write_text("work")
+    (git_folder / "locked").write_text("the owner locked it")
+    assert (work.prepare(7) / "mine.txt").exists()
+
+
+def test_the_parts_of_a_ticket_wait_for_what_it_waited_for(world: World) -> None:
+    first = world.board.add(Ticket(0, "First", state=State.PARKED), "me")
+    big = Ticket(0, "Big", blocked_by=frozenset({first}), state=State.SHAPING)
+    n = world.board.add(big, "me")
+    parts = [Part("a", "I want a", (), ()), Part("b", "I want b", (0,), ())]
+    world.loop._split(world.board.ticket(n), "me", parts, "too big")  # noqa: SLF001
+    made = [t for t in world.board.tickets().values() if t.part_of == n]
+    assert [first in t.blocked_by for t in made] == [True, True]
+    assert made[0].number in made[1].blocked_by
+
+
+def test_a_decision_knows_what_the_architect_has_asked_for(world: World) -> None:
+    n = world.board.add(ticket(1, lane=Lane.STANDARD), "me")
+    asked = []
+
+    def agents(task: Task, start: Start) -> Done:
+        done = start(task, lambda: None)
+        answer = {}
+        if task.role is Role.ARCHITECT:
+            answer = {"approved": False, "findings": ["Remove the compiled files."]}
+        if task.role is Role.ANALYST:
+            asked.append(task.prompt)
+            answer = {"choice": "drop", "why": "w"}
+        if not answer:
+            return done
+        text = json.dumps(answer | {"can_be_undone": "yes"})
+        return replace(done, reply=replace(done.reply, text=text))
+
+    world.team.project = replace(world.team.project, architect_on_standard=True)
+    around(world, agents)
+    world.run()
+    assert "## What was asked for last\n\n- Remove the compiled files." in asked[0]
+    assert world.board.ticket(n).state is State.CANCELLED

@@ -19,7 +19,7 @@ from afk.machine.slots import slot
 from afk.providers import box as boxes
 from afk.providers import tool as tools
 from afk.providers.box import Gap
-from afk.providers.tool import Outcome
+from afk.providers.tool import Outcome, Reply
 from tests.fakes import install
 
 DAY = 86400
@@ -146,6 +146,33 @@ def test_a_pause_ends_early_only_after_the_usage_was_seen_full(world: World) -> 
         world.now += 60
         offers.append(not crew.offers([A])["a"].blocked)
     assert offers == [False, False, True]
+
+
+def test_the_limit_of_one_model_leaves_the_others_free(world: World) -> None:
+    crew = world.crew({Role.DEV: (A,)})
+    small, plan = replace(A, name="s", model="small"), Provider("claude", "claude")
+
+    def used(common: int, big: int) -> None:
+        page = f"Current week (all models): {common}% used\nCurrent week (Big): {big}% used"
+        install(world.bin, "claude", {"asks": {"/usage": json.dumps({"result": page})}})
+        world.now += 60
+
+    def blocked_after(common: int) -> list[bool]:
+        used(common, 100)
+        crew.meter.limit_met(plan, world.now + 7200, "big")
+        used(40, 10)  # the page has room again, but the service has just refused
+        return [bool(o.blocked) for o in crew.offers([A, small]).values()]
+
+    assert blocked_after(40) == [True, False]
+    world.now += DAY
+    assert blocked_after(100) == [True, True]
+
+
+def test_a_run_that_afk_stops_because_it_cannot_read_the_usage_pauses_nobody(world: World) -> None:
+    crew, job = world.crew({Role.DEV: (A,)}), world.task()
+    stopped = Reply(Outcome.LIMIT, "", "stopped: usage unknown", by_afk=True)
+    crew._done(A, crew.provider(A), crew._job(A, job), stopped, NOW)  # noqa: SLF001
+    assert not crew.offers([A])["a"].blocked
 
 
 def test_slots_limit_an_own_server_and_not_a_plan(world: World) -> None:

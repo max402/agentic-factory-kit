@@ -73,6 +73,7 @@ class Reply:
     input_tokens: int = 0  # cached ones included
     output_tokens: int = 0
     cached_tokens: int | None = None  # of the input, read again for little; None: not said
+    by_afk: bool = False  # with LIMIT: afk stopped it, the service did not say so
 
 
 class Tool(Protocol):
@@ -163,6 +164,9 @@ def document(text: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------- model servers
+
+
+FOR_MONEY = "stopped: it went on for money"
 
 
 @dataclass(frozen=True)
@@ -285,7 +289,8 @@ def _result(tool: Tool, job: Job, late: str, spent: str) -> Reply:
     code = ended_with(job.logs)
     reply = tool.reply(_events(out))
     if spent:
-        return Reply(Outcome.LIMIT, reply.text, spent, reply.resets_at)
+        by_afk = spent != FOR_MONEY
+        return Reply(Outcome.LIMIT, reply.text, spent, reply.resets_at, by_afk=by_afk)
     if late:
         return Reply(Outcome.TIMEOUT, reply.text, late)
     ended = "was ended" if code is None else f"ended with {code}"
@@ -321,7 +326,7 @@ def _wait(
                 size, heard = grown, now
                 *lines, rest = (rest + events.read()).split(b"\n")
                 if any(tool.pays(e) for e in _parsed(b"\n".join(lines).decode("utf-8", "replace"))):
-                    return "", "stopped: it went on for money"
+                    return "", FOR_MONEY
             if now - asked > WATCH:
                 asked = now
                 if spent := used_up():

@@ -5,6 +5,7 @@ import pytest
 from afk.domain.history import (
     AfkDecided,
     ArchitectReviewed,
+    BaseConflict,
     BranchMoved,
     Ci,
     Event,
@@ -393,3 +394,24 @@ def test_a_merge_that_cannot_be_undone_waits_for_the_owner() -> None:
     assert merge(allowed).action is Action.MERGE
     # The answer was for one commit, even if the change itself is the same.
     assert merge(allowed, BranchMoved("h2", same_change=True)).action is Action.ASK_OWNER
+
+
+def test_what_comes_first_may_answer_an_open_question() -> None:
+    got = next_step(Situation(State.READY, open_question="Which colour?", open_blockers=(3,)))
+    assert got.waiting is Waiting.DEPENDENCIES
+    assert next_step(Situation(State.IDEA, open_question="Which?")).action is Action.SHAPE
+
+
+def test_a_conflict_that_nobody_settles_goes_to_the_senior_and_then_ends() -> None:
+    def after(*events: Event) -> Action:
+        return next_step(Situation(State.CHECKING, record=add_up((*tried, *events)))).action
+
+    tried = (BUILT, BaseConflict())
+    assert after(Worked()) is Action.REPAIR
+    assert after(Worked(), Worked()) is Action.SENIOR_ATTEMPT
+    unable = (Worked(), Worked(), SeniorMoved(Senior.RUNNING), SeniorMoved(Senior.UNABLE))
+    assert after(*unable) is Action.DECIDE
+    again = (*unable, AfkDecided(Grant.GO_ON))
+    assert after(*again) is Action.REPAIR
+    assert after(*again, Worked(), Worked()) is Action.PARK
+    assert add_up((*tried, Worked(), Worked("h2"))).fruitless_merges == 0

@@ -6,9 +6,10 @@ branch is merged into the ticket's branch, and a merge that has already happened
 
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -70,15 +71,26 @@ class Workspace:
     def _prepare(self, ticket: int) -> Path:
         path = self.path(ticket)
         self.fetch()
+        self._clear_half_made(path)
         if (path / ".git").exists():
             return path
         self.folder.mkdir(parents=True, exist_ok=True)
         self._git(self.main, "worktree", "prune")
         branch = self.branch(ticket)
         known = self._ask(self.main, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")
-        start = [branch] if known else ["-b", branch, self.remote_base]
-        self._git(self.main, "worktree", "add", "--no-track", str(path), *start)
+        start = [branch] if known else ["--no-track", "-b", branch, self.remote_base]
+        self._git(self.main, "worktree", "add", str(path), *start)
         return path
+
+    @staticmethod
+    def _clear_half_made(path: Path) -> None:
+        """git locks a checkout while it makes it. Nobody has worked in one that stayed so."""
+        with suppress(OSError):
+            points_to = (path / ".git").read_text(encoding="utf-8").partition("gitdir: ")[2]
+            place = Path(points_to.strip())
+            if (place / "locked").read_text(encoding="utf-8").strip() == "initializing":
+                shutil.rmtree(path)
+                (place / "locked").unlink()
 
     def is_practice(self) -> bool:
         """The remote is a folder on this machine, so nothing that is pushed gets out."""

@@ -170,8 +170,8 @@ class Crew:
     def _done(
         self, agent: Candidate, provider: Provider, job: Job, reply: Reply, begun: float
     ) -> Done:
-        if reply.outcome is Outcome.LIMIT and not provider.url:
-            self.meter.limit_met(provider, reply.resets_at)
+        if reply.outcome is Outcome.LIMIT and not provider.url and not reply.by_afk:
+            self.meter.limit_met(provider, reply.resets_at, agent.model)
         return Done(agent, reply, job.logs, self.clock() - begun, len(job.prompt))
 
     def _gaps_of(self, provider: Provider, job: Job) -> dict[Gap, list[str]]:

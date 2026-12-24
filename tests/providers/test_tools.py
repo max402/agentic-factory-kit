@@ -124,6 +124,17 @@ def test_an_agent_starts_without_the_owners_sign_ins(
         ),
         ("codex", {"type": "error", "message": "stream disconnected"}, Outcome.UNAVAILABLE),
         ("codex", {"type": "error", "message": "bad model"}, Outcome.FAILED),
+        ("codex", {"type": "error", "message": "429 Too Many Requests"}, Outcome.UNAVAILABLE),
+        (
+            "claude",
+            {"type": "result", "is_error": True, "api_error_status": 429, "result": "API Error"},
+            Outcome.UNAVAILABLE,
+        ),
+        (
+            "claude",
+            {"type": "result", "is_error": True, "result": "Request timed out"},
+            Outcome.UNAVAILABLE,
+        ),
         ("grok", {"type": "error", "message": "429 Too many requests"}, Outcome.LIMIT),
         ("grok", {"type": "error", "message": "connect failed"}, Outcome.UNAVAILABLE),
         ("grok", {"type": "result", "is_error": True, "result": "no"}, Outcome.FAILED),

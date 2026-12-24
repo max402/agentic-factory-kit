@@ -27,7 +27,11 @@ _WINDOW = re.compile(
 )
 _RESET = re.compile(r"(\w{3}) (\d+)(?: at|,) (\d+)(?::(\d+))?\s*([ap]m) \(([^)]+)\)")
 _LIMIT = re.compile(r"(hit|reached) your (\w+[ -]){0,3}limit|usage limit reached", re.IGNORECASE)
-_AWAY = re.compile(r"unable to connect|connection (error|refused)|overloaded", re.IGNORECASE)
+_AWAY = re.compile(
+    r"unable to connect|connection (error|refused)|overloaded|timed out|\b429\b|rate.?limit"
+    r"|\b401\b|/login",
+    re.IGNORECASE,
+)
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
@@ -120,7 +124,8 @@ class Claude:
         if rejected or _LIMIT.search(text):
             resets = [i["resetsAt"] for i in rejected if i.get("resetsAt")]
             return Reply(Outcome.LIMIT, "", text, max(resets, default=None), *tokens, cached)
-        away = (end.get("api_error_status") or 0) >= 500 or _AWAY.search(text)
+        status = end.get("api_error_status") or 0
+        away = status >= 500 or status in PASSING or _AWAY.search(text)
         why = text or str(end.get("subtype") or "")
         return Reply(
             Outcome.UNAVAILABLE if away else Outcome.FAILED, "", why, None, *tokens, cached
@@ -149,6 +154,7 @@ class Claude:
 
 
 LIMIT_EVENT = "rate_limit_event"
+PASSING = {401, 403, 408, 429}  # not the fault of the agent
 
 
 def _moment(text: str, now: float) -> float | None:

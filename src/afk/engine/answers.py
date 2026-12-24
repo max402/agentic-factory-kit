@@ -66,7 +66,11 @@ def last_object(text: str) -> dict[str, Any]:
     while (at := text.find("{", at)) >= 0:
         try:
             value, at = decoder.raw_decode(text, at)
-        except ValueError:
+        except json.JSONDecodeError as error:
+            cut = error.msg.startswith("Unterminated") or error.pos >= len(text.rstrip())
+            if cut and re.match(r'\{\s*"', text[at:]):
+                # An earlier object may be a draft that says something else.
+                raise BadAnswerError("the answer is cut off") from None
             at += 1
             continue
         if isinstance(value, dict):
@@ -174,7 +178,7 @@ def read_tried(text: str, asked: Sequence[str]) -> Tried:
 # How test tools say how many tests ran, and how many of them failed.
 _RAN = re.compile(
     r"(?:Ran|Executed) (\d+) tests?|(\d+) (?:tests? )?pass(?:ed|ing)?\b|Tests run: (\d+)"
-    r"|test result: ok\. (\d+) passed",
+    r"|test result: ok\. (\d+) passed|\bchecks[=:] ?(\d+)",
     re.IGNORECASE,
 )
 

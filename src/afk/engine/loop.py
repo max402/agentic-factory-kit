@@ -1125,6 +1125,7 @@ class Loop:
             said = next(e.why for e in reversed(events) if _is_qa(e, profile))
             output += f"\n\nQA profile {profile}: {ran.result}\n{said}"
         last, before = _last_reviewed(events), _answers_before(events)
+        late = {c.id for c in ticket.criteria if c.proof and c.proof.method is Method.AFTER_MERGE}
         wrong_before = events[-1].why if events[-1].what == "failed" else ""
         turn = self._next_turn()
 
@@ -1148,6 +1149,11 @@ class Loop:
             review = answers.read_review(done.reply.text)
             causes = tuple(f.cause for f in review.findings)
             wrong = problems_of([c.id for c in ticket.criteria], (), review.answers)
+            wrong += [
+                f"{a.criterion}: after_merge is only for a criterion that is proven so"
+                for a in review.answers
+                if a.status is Status.AFTER_MERGE and a.criterion not in late
+            ]
             wrong += [f"{i}: says nothing about it" for i in dropped_causes(known, causes)]
             if wrong:
                 raise answers.BadAnswerError("; ".join(wrong))
@@ -1221,7 +1227,9 @@ class Loop:
             def apply() -> None:
                 self._note_run(n, Role.ARCHITECT, done, verdict.undo)
                 event = ArchitectReviewed(verdict.approved, s.record.commit)
-                self.board.happened(n, done.agent.name, event, settle=list(verdict.findings))
+                why = "fits the project" if verdict.approved else "; ".join(verdict.findings)
+                who, settle = done.agent.name, list(verdict.findings)
+                self.board.happened(n, who, event, why[:300], settle=settle)
 
             return apply
 
@@ -1347,7 +1355,7 @@ class Loop:
                 0, part.title, ticket.kind, story=part.story,
                 criteria=tuple(c for c in ticket.criteria if c.id in part.criteria),
                 out_of_scope=ticket.out_of_scope, lane=ticket.lane, priority=ticket.priority,
-                blocked_by=frozenset(made[a] for a in part.after), part_of=n,
+                blocked_by=ticket.blocked_by | {made[a] for a in part.after}, part_of=n,
             )  # fmt: skip
             made.append(self.board.add(new, who, f"a part of {self.name(n)}"))
             self.board.move(made[-1], State.SHAPING, WHO, "a part of it")
@@ -1387,11 +1395,13 @@ class Loop:
 
     def _decide(self, ticket: Ticket, step: Step, logs: Path, tries: int) -> Work:
         n, turn = ticket.number, self._next_turn()
-        past = [f"{e.at} {e.who}: {e.what} {e.why[:300]}" for e in self.board.events(n)][-40:]
+        events = self.board.events(n)
+        asked = _to_settle(events)
+        past = [f"{e.at} {e.who}: {e.what} {e.why[:300]}" for e in events][-40:]
         may_split, has = not self._is_a_part(ticket), [c.id for c in ticket.criteria]
         text = prompts.ticket_text(ticket, self.name(n))
         text += prompts.product(self.board.brief())
-        prompt = prompts.decide(text, step.reason, past, may_split=may_split)
+        prompt = prompts.decide(text, step.reason, past, asked, may_split=may_split)
 
         def work() -> Apply:
             if tries >= MOST_TRIES:

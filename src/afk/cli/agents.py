@@ -122,6 +122,9 @@ def usage(args: argparse.Namespace) -> int:
             print(f"{name}: {w.name} {w.used:.0f} % used, resets {_moment(w.resets_at)}")
         if reading.pause > time.time():
             print(f"{name}: paused until {_moment(reading.pause)}, a run met the limit")
+        for model, until in reading.models.items():
+            if until > time.time():
+                print(f"{name}: {model} paused until {_moment(until)}, a run met its limit")
     return 0
 
 

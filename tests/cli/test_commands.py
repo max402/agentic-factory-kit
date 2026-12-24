@@ -113,7 +113,7 @@ def test_the_coordinator_is_a_tool_of_the_owner(
     afk("brief", "--file", str(_brief_file(tmp_path)))
     afk("coordinator", "codex")
     assert [c[0] for c in started] == [str(program)] * 2
-    assert "first\ntalk" in started[0][1]
+    assert "first talk" in " ".join(started[0][1].split())
     assert "afk report" in started[1][1]
 
 

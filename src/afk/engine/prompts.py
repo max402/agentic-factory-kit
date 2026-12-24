@@ -10,6 +10,9 @@ _RULES = """Rules:
 - Never look for logins or keys, and do not try to get around a refusal: report it.
 - The network is closed. Do not commit, push or change git settings; afk does that."""
 
+_LEAVE = """Everything that is left in the folder becomes a part of the change. Remove what a tool
+or a test run has made there, or add it to .gitignore."""
+
 _UNDO = """`can_be_undone` says whether the change can be taken back after the merge.
 "no" for lost or rewritten data, a release, something made public, a message sent, money spent,
 changed access.
@@ -133,7 +136,7 @@ over what fits this part, once you have checked it: `git diff HEAD...{commit}` o
 def build(ticket: str, *, left_over: bool) -> str:
     more = "\n\nAn earlier run ended in the middle. Its changes are in the files." * left_over
     return f"""Build this ticket in the current folder. Write tests for every change of behavior,
-keep the change as small as the ticket allows, and follow the style that is there.{more}
+keep the change as small as the ticket allows, and follow the style that is there. {_LEAVE}{more}
 
 {ticket}
 
@@ -156,7 +159,7 @@ def repair(ticket: str, why: str, findings: Iterable[str], output: str, *, confl
         parts.append(f"Settle each of these, or say why it is wrong:\n{listed}")
     if output:
         parts.append(f"The end of the failed check:\n```\n{output}\n```")
-    return "\n\n".join([*parts, ticket, _RULES, _UNDO, WRITE_ANSWER])
+    return "\n\n".join([*parts, _LEAVE, ticket, _RULES, _UNDO, WRITE_ANSWER])
 
 
 def review(ticket: str, diff: str, checks: str, known: Iterable[str]) -> str:
@@ -395,10 +398,19 @@ somebody can use or see it. `after` names the parts, counted from 1, that have t
  "takes_over": ["AC1"]}]"""
 
 
-def decide(ticket: str, stuck: str, past: Iterable[str], *, may_split: bool = False) -> str:
+def decide(
+    ticket: str,
+    stuck: str,
+    past: Iterable[str],
+    asked: Iterable[str] = (),
+    *,
+    may_split: bool = False,
+) -> str:
     happened = "\n".join(f"- {p}" for p in past)
     split = ' | "split"' if may_split else ""
     parts = _PARTS if may_split else ""
+    wanted = "\n".join(f"- {a}" for a in asked)
+    wanted = f"\n\n## What was asked for last\n\n{wanted}" if wanted else ""
     return f"""Work on this ticket has come to a dead end: {stuck}. Decide how it goes on. This is
 the only decision for this ticket; if it is stuck again, it is put aside.
 
@@ -413,7 +425,7 @@ The current folder has the change as it is now.
 
 ## What happened so far
 
-{happened}
+{happened}{wanted}
 
 {_RULES}
 

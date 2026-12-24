@@ -16,7 +16,11 @@ from afk.providers.tool import Event, Job, Outcome, Reply, ToolError
 from afk.providers.tool import program as find_program
 
 _LIMIT = re.compile(r"usage limit|rate.?limit|quota", re.IGNORECASE)
-_AWAY = re.compile(r"stream disconnected|error sending request|\b50[0-9]\b", re.IGNORECASE)
+_AWAY = re.compile(
+    r"stream disconnected|error sending request|\b50[0-9]\b|\b429\b|too many requests|timed out"
+    r"|\b401\b|unauthorized",
+    re.IGNORECASE,
+)
 
 
 class Codex:

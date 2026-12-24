@@ -164,9 +164,11 @@ def _outside_the_loop(s: Situation) -> Step | None:
         return Step(Action.NOTHING, "parked: left alone until the owner takes it up again")
     if s.state is State.VERIFYING:
         return Step(Action.VERIFY, "merged; the criteria for after the merge are checked")
-    if s.open_question:
+    if s.state is State.IDEA:
+        return Step(Action.SHAPE, "the ticket is not ready yet")
+    if s.open_question and not s.open_blockers:  # what comes first may answer it
         return Step(Action.DECIDE, s.open_question)
-    if s.state in (State.IDEA, State.SHAPING):
+    if s.state is State.SHAPING:
         return Step(Action.SHAPE, "the ticket is not ready yet")
     return None
 
@@ -185,6 +187,9 @@ def _before_the_build(s: Situation) -> Step | None:
 
 
 def _sent_back(s: Situation) -> Step | None:
+    if s.record.conflict and s.record.fruitless_merges >= MAX_REPAIRS:
+        why = "nobody could bring the change together with the base branch"
+        return Step(Action.SENIOR_ATTEMPT, why) if senior_available(s) else _stuck(s, why)
     if s.record.conflict:
         return Step(Action.REPAIR, "the base branch conflicts with the change")
     return Step(Action.REPAIR, "it was sent back") if s.record.sent_back else None

@@ -96,7 +96,7 @@ def _born(pid: int) -> str:
             check=False,
             capture_output=True,
             text=True,
-            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TZ": "UTC"},
         )
     except FileNotFoundError:  # a very small Linux; then nothing can be told apart
         return ""

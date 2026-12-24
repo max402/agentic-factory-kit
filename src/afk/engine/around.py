@@ -115,7 +115,12 @@ def _plan(folder: Path, name: str, machine: Machine) -> Plan:
     saved = _json(folder / f"{name}.json")
     try:
         windows = tuple(Window(**w) for w in saved.get("windows", ()))
-        reading = Reading(windows, str(saved.get("unknown", "")), float(saved.get("pause", 0)))
+        reading = Reading(
+            windows,
+            str(saved.get("unknown", "")),
+            float(saved.get("pause", 0)),
+            saved.get("models", {}),
+        )
         return Plan(name, float(saved.get("at", 0)), reading)
     except (TypeError, ValueError):
         return Plan(name, 0, Reading(unknown="the last reading makes no sense"))

@@ -162,6 +162,7 @@ class Record:
     # Repairs that use up none of the limits: the owner wants one, or the base branch conflicts.
     sent_back: bool = False
     conflict: bool = False
+    fruitless_merges: int = 0  # repairs in a row that did not settle the conflict
     verdict: Verdict | None = None  # of the last counted pass
     hold: Reviewed | None = None  # a review since then that used up no pass
     approved: bool = False
@@ -219,7 +220,7 @@ def _add(r: Record, event: Event) -> Record:  # noqa: C901  one case for each ev
 def _new_commit(r: Record, commit: str) -> Record:
     if not commit or commit == r.commit:
         return r
-    r = replace(r, conflict=False)
+    r = replace(r, conflict=False, fruitless_merges=0)
     waited = r.hold is not None and r.hold.verdict is Verdict.EVIDENCE_HOLD
     return replace(
         r,
@@ -240,6 +241,8 @@ def _worked(r: Record, event: Worked) -> Record:
         after = replace(after, architect_approved=None)
     if not r.commit:
         return replace(after, empty_builds=0 if event.commit else r.empty_builds + 1)
+    if r.conflict and not event.commit:
+        return replace(after, fruitless_merges=r.fruitless_merges + 1)
     if r.sent_back or r.conflict:
         return after
     if r.passes:
@@ -286,6 +289,7 @@ def _answered(r: Record, grant: Grant) -> Record:
     # An answer is new input, so a hold ends and a fruitless attempt may be tried again.
     held = r.hold if r.hold and r.hold.verdict is Verdict.AWAITING_SENIOR else None
     r = replace(r, hold=held, empty_builds=0, fruitless_qa={}, sent_back=False)
+    r = replace(r, fruitless_merges=0)
     if grant is Grant.ALLOW:
         return replace(r, allowed=True)
     if grant is Grant.ACCEPT:
