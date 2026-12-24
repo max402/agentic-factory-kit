@@ -19,8 +19,11 @@ MAY_IMPORT: dict[str, set[str]] = {
     "providers": {"config", "domain", "machine"},
     "workspace": set(),
     "engine": {"board", "config", "domain", "machine", "providers", "workspace"},
-    "cli": {"board", "config", "domain", "engine", "forge", "machine", "providers", "workspace"},
-}
+    "web": {"board", "domain", "engine"},
+    "cli": {
+        "board", "config", "domain", "engine", "forge", "machine", "providers", "web", "workspace",
+    },
+}  # fmt: skip
 # What the domain may take from the standard library: nothing that reads a file, a clock, the
 # network, the environment or chance.
 PURE = {
