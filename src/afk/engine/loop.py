@@ -54,6 +54,13 @@ RAN = "ran"
 MERGED = "merged"
 AWAY = (60, 300, 900, 3600)  # seconds until the next try when something cannot be reached
 NOBODY = 60.0  # until somebody may have room
+WORDS = {
+    Action.WAIT: "checks",
+    Action.SENIOR_ATTEMPT: "senior attempt",
+    Action.ARCHITECT_REVIEW: "architect's review",
+    Action.ASK_OWNER: "asks the owner",
+    Action.DECIDE: "decision",
+}
 MOST_TRIES = 3  # in a row that came to nothing
 WRITING = {Action.BUILD, Action.REPAIR, Action.SENIOR_ATTEMPT}
 # Closer to done goes first.
@@ -95,6 +102,8 @@ class Loop:
     pool: ThreadPoolExecutor | None = None  # None: one after the other, for tests
     running: dict[int, Future[Apply]] = field(default_factory=dict)
     _turn: Signal | None = None
+    _no_place: set[int] = field(default_factory=set)
+    _said: dict[int, str] = field(default_factory=dict)
 
     @property
     def project(self) -> Project:
@@ -118,6 +127,11 @@ class Loop:
         ended = [n for n, future in self.running.items() if future.done()]
         for number in ended:
             self._take_in(number, self.running.pop(number))
+        if ended:  # whoever had no place may find one now
+            for number in self._no_place - set(ended):
+                if (waits := self.board.steps().get(number)) and not waits.logs:
+                    self.board.put_step(replace(waits, not_before=0))
+            self._no_place &= set(ended)
         started = False
         for ticket, step in self.queue() if start else []:
             # One that was started a moment ago may be in the way now.
@@ -194,16 +208,18 @@ class Loop:
         tickets = self.board.tickets()
         ticket, step = tickets[number], self.board.steps().get(number)
         if step and step.logs:
-            return f"{step.action} is running"
+            return f"{WORDS.get(Action(step.action), step.action)} is running"
         if step and step.not_before > self.clock():
             wait = step.not_before - self.clock()
-            return f"{step.action} waits {wait / 60:.0f} min: {step.why}"
+            return f"{WORDS.get(Action(step.action), step.action)} waits {wait:.0f} s: {step.why}"
         got = next_step(self.situation(ticket, tickets))
         if got.action is Action.BUILD and (others := self._in_the_way(ticket, tickets)):
             return f"waits for {', '.join(map(self.name, others))}, which change the same files"
         if got.action in {Action.SHAPE, Action.RUN_QA}:
             return f"{got.reason}; afk cannot do this step yet"
-        return f"{got.action.replace('_', ' ')}: {got.reason}"
+        if got.action is Action.WAIT and got.waiting is Waiting.DEPENDENCIES:
+            return f"waits for {', '.join(map(self.name, open_blockers(ticket, tickets)))}"
+        return f"{WORDS.get(got.action, got.action)}: {got.reason}"
 
     # -------------------------------------------------------------------- start and end
 
@@ -272,13 +288,15 @@ class Loop:
             self._came_to_nothing(number, action, error)
         else:
             ticket = self.board.ticket(number)
-            self.say(f"{self.name(number)}: {action.replace('_', ' ')} done, now {ticket.state}")
+            self._said.pop(number, None)
+            self.say(f"{self.name(number)}: {WORDS.get(action, action)} done, now {ticket.state}")
 
     def _came_to_nothing(self, number: int, action: Action, error: BaseException) -> None:
         step = self.board.steps().get(number) or OpenStep(number, action)
         tries, now = step.tries, self.clock()
         if isinstance(error, Nobody):
             wait = NOBODY
+            self._no_place.add(number)
         elif isinstance(error, Away):
             # Counted by the events, so that it does not use up the tries.
             events = self.board.events(number)
@@ -298,7 +316,9 @@ class Loop:
                 return
         why = str(error) or type(error).__name__
         self.board.put_step(OpenStep(number, action, "", tries, now + wait, why))
-        self.say(f"{self.name(number)}: {action.replace('_', ' ')}: {why}")
+        if self._said.get(number) != why:  # the same reason once a minute says nothing new
+            self._said[number] = why
+            self.say(f"{self.name(number)}: {WORDS.get(action, action)}: {why}")
 
     def _give_up(self, number: int, action: Action, why: str) -> None:
         """Counts as a try without a commit, so that the planner's limits end it."""

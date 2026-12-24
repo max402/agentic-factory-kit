@@ -5,9 +5,9 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event
 
@@ -59,18 +59,30 @@ def serve(loop: Loop, switches: Switches, *, until_done: bool = False) -> bool:
         switches.pid.write_text(str(os.getpid()), encoding="utf-8")
         for sign in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sign, lambda *_: end.set())
-        if sys.platform == "darwin":  # the Mac stays awake as long as the loop runs
-            awake = ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]
-            subprocess.Popen(awake, stdin=subprocess.DEVNULL, start_new_session=True)
         loop.pool = ThreadPoolExecutor(THREADS)
-        try:
-            loop.recover()
-            _go_on(loop, switches, end.is_set, until_done=until_done)
-        finally:
-            _leave(loop)
-            loop.pool.shutdown()
-            switches.pid.unlink(missing_ok=True)
+        with _awake():
+            try:
+                loop.recover()
+                _go_on(loop, switches, end.is_set, until_done=until_done)
+            finally:
+                _leave(loop)
+                loop.pool.shutdown()
+                switches.pid.unlink(missing_ok=True)
     return True
+
+
+@contextmanager
+def _awake() -> Iterator[None]:
+    """The Mac does not go to sleep as long as the loop runs."""
+    if sys.platform != "darwin":
+        yield
+        return
+    keep = ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())]
+    with subprocess.Popen(keep, stdin=subprocess.DEVNULL, start_new_session=True) as process:
+        try:
+            yield
+        finally:
+            process.terminate()
 
 
 def _go_on(loop: Loop, switches: Switches, ended: Callable[[], bool], *, until_done: bool) -> None:
