@@ -229,6 +229,6 @@ def test_every_ticket_comes_to_an_end_within_its_limits(
         if lane is Lane.CAREFUL:
             assert not world.done[Action.SENIOR_ATTEMPT]
         if world.lane is Lane.FAST:
-            # After each answer the owner may have sent it back, and then it has its one repair again.
+            # Sent back by the owner, a ticket gets that repair and then its own one again.
             assert world.done[Action.REPAIR] <= 1 + 2 * world.answers
     assert world.state in FINISHED

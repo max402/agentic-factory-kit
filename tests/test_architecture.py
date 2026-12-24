@@ -12,7 +12,10 @@ PACKAGE = Path(__file__).parent.parent / "src" / "afk"
 # Part of afk -> the other parts it may import.
 MAY_IMPORT: dict[str, set[str]] = {
     "domain": set(),
-    "cli": {"domain"},
+    "config": {"domain"},
+    "board": {"domain"},
+    "forge": {"board", "domain"},
+    "cli": {"board", "config", "domain", "forge"},
 }
 # What the domain may take from the standard library: nothing that reads a file, a clock, the
 # network, the environment or chance.

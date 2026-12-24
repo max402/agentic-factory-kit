@@ -59,6 +59,14 @@ class Criterion:
 
 
 @dataclass(frozen=True)
+class Detail:
+    """A part of the ticket that no field holds, as it was written."""
+
+    title: str
+    text: str
+
+
+@dataclass(frozen=True)
 class Ticket:
     number: int
     title: str
@@ -70,7 +78,11 @@ class Ticket:
     out_of_scope: tuple[str, ...] = ()
     files: tuple[str, ...] = ()
     open_questions: tuple[str, ...] = ()
+    details: tuple[Detail, ...] = ()
+    waiting: str = ""  # why it cannot go on, whatever its state
     blocked_by: frozenset[int] = field(default_factory=frozenset)
+    part_of: int | None = None  # an epic
+    discovered_from: int | None = None  # the ticket whose work brought it up
     lane: Lane = Lane.STANDARD
     size: Size | None = None
     level: int | None = None  # what an agent must be able to handle, 1 to 3
