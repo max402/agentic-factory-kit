@@ -2,7 +2,7 @@
 
 Continuous software development by AI agents.
 
-afk is at its beginning. It takes tickets from an idea to the merge by itself: it works them out, builds, checks, reviews, repairs and merges. That is tried in a practice repository on one machine. Working through pull requests on GitHub is built, but tried only against a made-up GitHub.
+afk is at its beginning. It takes tickets from an idea to the merge by itself: it works them out, builds, checks, reviews, repairs and merges. That is tried in practice repositories only: one on one machine, and a small one with pull requests on GitHub.
 
 ## Set up a project
 
