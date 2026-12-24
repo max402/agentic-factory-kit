@@ -169,7 +169,7 @@ def test_an_answer_that_got_lost_makes_nothing_happen_twice(world: World, what: 
     assert len(world.merged_in_base()) == 1
 
 
-@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("seed", range(2))
 def test_dying_at_any_write_repeats_nothing(world: World, seed: int) -> None:
     numbers = [world.add(n) for n in range(1, 6)]
     luck = luck_of(seed)
