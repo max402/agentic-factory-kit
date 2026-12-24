@@ -71,6 +71,10 @@ def lessons(known: Iterable[str]) -> str:
     return f"\n\n## What others have learned here\n\n{listed}" if listed else ""
 
 
+def unusable(why: str) -> str:
+    return f"\n\nThe last answer could not be used: {why[:500]}" if why else ""
+
+
 def wiki(found: Iterable[tuple[str, str]]) -> str:
     listed = "\n\n".join(f"### {name}\n\n{text}" for name, text in found)
     return f"\n\n## Background from the project's wiki\n\n{listed}" if listed else ""

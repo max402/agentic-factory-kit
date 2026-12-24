@@ -41,9 +41,11 @@ class Pulls:
 
     # ------------------------------------------------------------------------ the request
 
-    def publish(self, branch: str, name: str, ticket: Ticket, issue: int | None = None) -> int:
+    def publish(
+        self, branch: str, name: str, ticket: Ticket, commit: str, issue: int | None = None
+    ) -> int:
         """Its pull request, opened now if there is none."""
-        if found := self._find(branch):
+        if found := self._find(branch, commit):
             return int(found["number"])
         shown = _held_back(face(ticket, ()), name)
         text = f"{shown.body}\n\nCloses #{issue}" if issue else shown.body
@@ -51,16 +53,20 @@ class Pulls:
         try:
             return int(self.writer("POST", self._at("/pulls"), body)["number"])
         except RefusedError:
-            if found := self._find(branch):  # opened, but the answer did not arrive
+            if found := self._find(branch, commit):  # opened, but the answer did not arrive
                 return int(found["number"])
             raise
 
-    def _find(self, branch: str) -> dict[str, Any] | None:
-        """The open one, else the newest that was merged."""
+    def _find(self, branch: str, commit: str = "") -> dict[str, Any] | None:
+        """The open one, else the one that was merged with this commit."""
         owner = self.repo.partition("/")[0]
         query = f"?head={owner}:{branch}&base={self.base}&state=all&per_page=100"
         found = self.writer("GET", self._at(f"/pulls{query}"), None)
-        usable = [p for p in found if p["state"] == "open" or p["merged_at"]]
+        usable = [
+            p
+            for p in found
+            if p["state"] == "open" or (p["merged_at"] and p["head"]["sha"] == commit)
+        ]
         return max(usable, key=lambda p: (p["state"] == "open", p["number"]), default=None)
 
     def withdraw(self, branch: str) -> int:
@@ -166,14 +172,14 @@ class Pulls:
     def merge(self, number: int, commit: str, title: str) -> str:
         """Merges exactly this commit. Empty: GitHub refuses, because something has moved."""
         pull = self.writer("GET", self._at(f"/pulls/{number}"), None)
-        if pull["merged"]:
-            return str(pull["merge_commit_sha"])
+        if pull["merged"]:  # by somebody else perhaps, without the newest commit
+            return str(pull["merge_commit_sha"]) if pull["head"]["sha"] == commit else ""
         body = {"sha": commit, "merge_method": "merge", "commit_title": f"{title} (#{number})"}
         try:
             return str(self.writer("PUT", self._at(f"/pulls/{number}/merge"), body)["sha"])
         except RefusedError:
             pull = self.writer("GET", self._at(f"/pulls/{number}"), None)
-            if pull["merged"]:
+            if pull["merged"] and pull["head"]["sha"] == commit:
                 return str(pull["merge_commit_sha"])
             if pull["head"]["sha"] != commit or pull.get("mergeable_state") in {"behind", "dirty"}:
                 return ""

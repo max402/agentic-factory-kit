@@ -103,6 +103,22 @@ class Workspace:
             self._git(self.main, "branch", "-D", self.branch(ticket))
         return True
 
+    def settle(self, ticket: int, commit: str, keep: Path) -> Path:
+        """The checkout with exactly this commit, for whoever judges it.
+
+        What a run has left there without a commit goes into the file `keep`.
+        """
+        path = self.prepare(ticket)
+        if self.dirty(ticket):
+            self._git(path, "add", "-A")
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            left = self._git(path, "diff", "--cached", "--binary", "HEAD")
+            keep.write_text(left + "\n", encoding="utf-8", errors="replace")
+            self._git(path, "reset", "-q", "--hard")
+        if (head := self.head(ticket)) != commit:
+            raise GitError(f"the checkout is at {head[:10]}, and {commit[:10]} has to be judged")
+        return path
+
     def show(self, ticket: int, commit: str) -> None:
         """Puts another commit into the checkout, to look at. The branch stays where it is."""
         self._git(self.path(ticket), "checkout", "-q", "--detach", commit)

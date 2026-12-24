@@ -72,6 +72,11 @@ class Outside:
         self.seen.setdefault(n, self.base)
         return Path(str(n))
 
+    def settle(self, n: int, commit: str, _: Path) -> Path:
+        self.left.discard(n)
+        assert self.head(n) == commit
+        return self.prepare(n)
+
     def head(self, n: int) -> str:
         return f"{n}:{self.commits[n]}"
 
