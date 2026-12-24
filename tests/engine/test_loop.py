@@ -2,8 +2,10 @@
 
 import json
 import random
+import subprocess
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,11 +13,11 @@ from pathlib import Path
 import pytest
 
 from afk.board.form import to_data
-from afk.board.store import Board
+from afk.board.store import Board, OpenStep
 from afk.config.project import Project
 from afk.domain.history import Ci
 from afk.domain.lifecycle import FINISHED, Role, State
-from afk.domain.planner import Action
+from afk.domain.planner import Action, Step
 from afk.domain.staffing import Candidate
 from afk.domain.tickets import Criterion, Kind, Lane, Method, Priority, Proof, Size, Ticket
 from afk.domain.undo import Place
@@ -24,6 +26,7 @@ from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.loop import Loop
 from afk.engine.report import collect
+from afk.machine.processes import remember
 from afk.providers.tool import Outcome, Reply
 from afk.workspace.git import Change
 
@@ -290,6 +293,34 @@ def test_a_ticket_too_hard_for_the_developers_goes_to_a_senior(
     assert roles[0] == (Role.SENIOR_DEV, 2)
 
 
+@pytest.mark.parametrize("state", [State.CANCELLED, State.PARKED])
+def test_what_the_owner_drops_ends_with_its_agent(
+    board: Board, tmp_path: Path, state: State
+) -> None:
+    n = board.add(ticket(1), "me")
+    loop = loop_for(board, Outside(luck_of(1)), tmp_path)
+    agent = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    answer: Future[Callable[[], None]] = Future()
+
+    def start(_: Ticket, step: Step) -> bool:
+        logs = tmp_path / "run"
+        logs.mkdir()
+        remember(agent.pid, logs)
+        board.move(n, State.BUILDING, "afk")
+        board.put_step(OpenStep(n, step.action, str(logs)))
+        loop.running[n] = answer
+        return True
+
+    loop._go = start  # type: ignore[assignment]  # noqa: SLF001
+    loop.round()
+    board.move(n, state, "owner")
+    loop.round()
+    assert agent.wait(5) != 0
+    answer.set_result(lambda: pytest.fail("its result counts no more"))
+    loop.round()
+    assert (board.steps(), loop.running, board.ticket(n).state) == ({}, {}, state)
+
+
 def split(outside: Outside, first: dict[str, object]) -> list[str]:
     """The analyst answers `first` to the first wish and works out all later ones."""
     plain, prompts = outside.answer, []
@@ -306,7 +337,7 @@ def split(outside: Outside, first: dict[str, object]) -> list[str]:
 
 
 def part(title: str, *after: int, criteria: Sequence[str] = ()) -> dict[str, object]:
-    return {"title": title, "story": f"I want {title}", "after": after, "criteria": criteria}
+    return {"title": title, "story": f"I want {title}", "after": after, "takes_over": criteria}
 
 
 def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) -> None:
@@ -323,10 +354,23 @@ def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) 
     assert outside.merges == [one.number, two.number, waits]
     assert (board.ticket(big).kind, board.ticket(big).state) == (Kind.EPIC, State.DONE)
     assert (two.blocked_by, two.priority) == (frozenset({one.number}), Priority.P2)
-    assert "Split only if" in prompts[0]
-    assert "Split only if" not in prompts[1]
+    assert "First count the things" in prompts[0]
+    assert "First count the things" not in prompts[1]
     assert "A shop" in prompts[1]
     assert collect(board, 0).split == [(big, "A shop", [one.number, two.number], "two weeks")]
+
+
+def test_what_a_ticket_leaves_over_is_not_lost(board: Board, tmp_path: Path) -> None:
+    wish = board.add(Ticket(0, "A list"), "me")
+    board.move(wish, State.SHAPING, "me")
+    outside = Outside(luck_of(1))
+    shaped = {name: to_data(ticket(9))[name] for name in SHAPED}
+    split(outside, shaped | {"left_over": ["Print it"]})
+    run(board, outside, tmp_path)
+    assert outside.merges == [wish]
+    rest = board.ticket(2)
+    assert (rest.title, rest.state, rest.discovered_from) == ("Print it", State.IDEA, wish)
+    assert collect(board, 0).found == [(2, "Print it")]
 
 
 @pytest.mark.parametrize(
@@ -336,7 +380,7 @@ def test_a_ticket_that_is_too_big_becomes_several(board: Board, tmp_path: Path) 
         ([part("a"), part("b")], "no part takes over AC1"),
         ([part("a", 2, criteria=["AC1"]), part("b")], "can only come after"),
         ([part("a", criteria=["AC1"]), part("b", criteria=["AC1"])], "more than one part"),
-        ([part("a", criteria=["AC1", "AC9"]), part("b")], "has no AC9"),
+        ([part("a", criteria=["AC1", "AC9"]), part("b")], "has no criterion AC9"),
     ],
 )
 def test_a_split_that_loses_something_is_refused(parts: list[object], wrong: str) -> None:

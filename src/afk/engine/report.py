@@ -10,6 +10,7 @@ from afk.domain.lifecycle import FINISHED, State
 MARK = "reported"
 UNPROVEN = "unproven"
 SPLIT = "split"
+OWNER = "owner"
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,7 @@ def collect(board: Board, after: int) -> Report:
         [
             (e.ticket, tickets[e.ticket].title)
             for e in news
-            if e.what == "created" and tickets[e.ticket].discovered_from
+            if e.what == "created" and e.who != OWNER and tickets[e.ticket].discovered_from
         ],
         [
             (e.ticket, tickets[e.ticket].title, _numbers(e.detail["parts"]), e.why)

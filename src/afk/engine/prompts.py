@@ -151,13 +151,21 @@ End your answer with this JSON object:
 
 
 SPLIT = """
-Split only if it is more than "M" or needs more than 7 criteria. Tickets cost time, so make as few
-as possible, 8 at most. Each part is something that works afterwards and that somebody can use or
-see, never "the backend of". What changes the same lines belongs together. Then answer only this,
-and the parts are worked out later, one by one. `after` names the parts, counted from 1, that have
-to be merged before. Every criterion that the ticket has already goes to exactly one part:
+First count the things in the wish that somebody could use without the others. Up to three belong
+into one ticket. With more, or if it is more than "M" or needs more than 7 criteria, split it. A
+criterion is one behaviour with its examples; several packed into one is the same as too many.
+Tickets cost time, so make few parts, 8 at most, with two or three such things in each. Each part
+works afterwards, and somebody can use or see it; never "the backend of". What changes the same
+lines belongs together. The parts are worked out later, one by one, so do not work out the first.
+
+If you split it, end your answer with this object and nothing else. The parts together hold the
+whole wish. `after` names the parts, counted from 1, that have to be merged before. `takes_over` is
+only for a ticket that has criteria already: their numbers, such as "AC1", each in exactly one part.
+Write no new criteria:
 {"why": "why one ticket is too big for it, in one sentence", "parts": [{"title": "...",
- "story": "who wants what, and why", "criteria": ["AC1"], "after": []}]}
+ "story": "who wants what, and why", "after": [], "takes_over": []}]}
+
+If you do not split it, work it out:
 """
 
 
@@ -172,37 +180,35 @@ def shape(
   product. "after_merge" with such a name for what can be seen only after the merge; its text then
   ends with "(after merge)", and at most one criterion may be of that kind. The profiles:{listed}"""
     again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
-    big = (
-        "If the wish is bigger, split it as described below."
-        if may_split
-        else "If it is bigger, take the first useful part and put the rest under `out_of_scope`."
-    )
     return f"""Turn this wish into a ticket that a developer can build without asking. Look at the
 code in the current folder first. Keep what the ticket already says, the owner's words above all.
 Where something is open, choose the simplest thing that serves the goal and list it under
 `decisions`, but only what users of the product notice, 3 at most. Settle technical details in the
 criteria without listing them. Choose nothing where the owner has spoken.
-{again}
+{again}{SPLIT if may_split else ""}
 - `story`: who wants what, and why.
 - `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
   "ci" with the name of the test that will show it, or "diff" for texts that only have to be
   there.{qa}
-- `size`: "XS" for minutes, "S" for an hour, "M" for a day of a person.
-  {big}
+- `size`: "XS" for minutes, "S" for an hour, "M" for a day of a person. Never
+  more: then take the first useful part.
 - `level`: 1 for plain work, 2 for work across parts, 3 for hard problems. The team
   can build up to level {levels}.
 - `lane`: "fast" for a small and clear change, "standard" for most, "careful" for logins, money,
   data, security or something that cannot be undone.
 - `files`: those that will probably change, tests included.
-{SPLIT if may_split else ""}
+- `left_over`: what the owner asked for and this ticket does not bring. It must not get lost, so
+  never put it only under `out_of_scope`. Usually empty.
+
 {ticket}
 
 {_RULES}
 
-End your answer with this JSON object. The owner reads the decisions and has not seen the code:
+A worked out ticket ends with this JSON object. The owner reads the decisions without having seen
+the code:
 {{"story": "...", "tasks": ["..."], "files": ["..."], "out_of_scope": ["..."],
  "criteria": [{{"id": "AC1", "text": "...", "proof": {{"method": "ci", "name": "test_..."}}}}],
- "size": "S", "level": 1, "lane": "standard",
+ "size": "S", "level": 1, "lane": "standard", "left_over": [],
  "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "..."}}]}}"""
 
 

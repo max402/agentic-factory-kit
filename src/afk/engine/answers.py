@@ -184,6 +184,7 @@ class Shaped:
     decisions: tuple[Choice, ...] = ()  # what the ticket had left open
     parts: tuple[Part, ...] = ()
     why: str = ""  # it is split
+    left_over: tuple[str, ...] = ()  # wanted, but not in this ticket
 
 
 MOST_PARTS = 8
@@ -196,7 +197,7 @@ def _read_parts(data: Mapping[str, Any], criteria: Sequence[str]) -> Shaped:
                 str(p["title"]).strip(),
                 str(p["story"]).strip(),
                 tuple(int(a) - 1 for a in p.get("after") or ()),
-                tuple(str(c) for c in p.get("criteria") or ()),
+                tuple(str(c) for c in p.get("takes_over") or ()),
             )
             for p in data["parts"]
         )
@@ -212,7 +213,7 @@ def _read_parts(data: Mapping[str, Any], criteria: Sequence[str]) -> Shaped:
     if lost := [c for c in criteria if c not in taken]:
         raise BadAnswerError(f"no part takes over {', '.join(lost)}")
     if odd := sorted(set(taken) - set(criteria)):
-        raise BadAnswerError(f"the ticket has no {', '.join(odd)}")
+        raise BadAnswerError(f"the ticket has no criterion {', '.join(odd)[:200]}")
     if twice := sorted({c for c in taken if taken.count(c) > 1}):
         raise BadAnswerError(f"more than one part takes over {', '.join(twice)}")
     return Shaped({}, parts=parts, why=str(data.get("why") or ""))
@@ -240,7 +241,11 @@ def read_shape(text: str, criteria: Sequence[str] = (), *, may_split: bool = Tru
         )
     except (KeyError, TypeError, AttributeError) as error:
         raise BadAnswerError(f"a decision does not have the form: {error!r}") from error
-    return Shaped({name: data[name] for name in SHAPED}, decisions)
+    left_over = data.get("left_over") or []
+    if not isinstance(left_over, list):
+        raise BadAnswerError("`left_over` must be a list")
+    fields = {name: data[name] for name in SHAPED}
+    return Shaped(fields, decisions, left_over=tuple(map(str, left_over)))
 
 
 def _undo(data: Mapping[str, Any]) -> Undo:

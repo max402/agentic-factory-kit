@@ -173,7 +173,10 @@ class Loop:
         self.aside()
         ended = [n for n, future in self.running.items() if future.done()]
         for number in ended:
-            self._take_in(number, self.running.pop(number))
+            future = self.running.pop(number)
+            if not self._is_off(number):
+                self._take_in(number, future)
+        self._call_off()
         if ended:  # whoever had no place may find one now
             for number in self._no_place - set(ended):
                 if (waits := self.board.steps().get(number)) and not waits.logs:
@@ -344,6 +347,22 @@ class Loop:
         if step.action is Action.MERGE:
             return self._merge(ticket, s)
         return self._check(ticket, s, logs)
+
+    def _is_off(self, number: int) -> bool:
+        return self.board.ticket(number).state in FINISHED | {State.PARKED}
+
+    def _call_off(self) -> None:
+        """Ends the work on tickets that somebody has dropped or parked meanwhile."""
+        for number, step in self.board.steps().items():
+            if not self._is_off(number) or step.action == Action.MERGE:  # a merge is over at once
+                continue
+            if number in self.running:
+                if step.logs:
+                    end_left_over(Path(step.logs))
+                continue
+            self.board.end_step(number)
+            if self.board.ticket(number).state in FINISHED:
+                self.work.remove(number)
 
     def _take_in(self, number: int, future: Future[Apply]) -> None:
         action = Action(self.board.steps()[number].action)
@@ -980,6 +999,9 @@ class Loop:
         self.board.edit(n, from_data(shaped.fields) | {"open_questions": ()}, who, "worked out")
         for d in shaped.decisions:
             self.board.put_decision(Decision(d.question, d.answer, d.why, n, d.options), who)
+        for text in shaped.left_over:  # an idea, so that it is in the report and not forgotten
+            rest = Ticket(0, text.strip()[:80] or "The rest", story=text, discovered_from=n)
+            self.board.add(rest, who, f"left over from {self.name(n)}")
         self.board.move(n, State.READY, WHO, "worked out")
 
     def _decide(self, ticket: Ticket, step: Step, logs: Path, tries: int) -> Work:
