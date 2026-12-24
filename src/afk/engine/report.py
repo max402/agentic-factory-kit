@@ -1,0 +1,80 @@
+"""The news for the owner. Only facts from the board; the coordinator puts them into words."""
+
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from afk.board.store import DECISION, Board, Decision
+from afk.domain.lifecycle import FINISHED, State
+
+MARK = "reported"
+
+
+@dataclass(frozen=True)
+class Report:
+    waiting: list[Decision]
+    decided: list[Decision]
+    finished: list[tuple[int, str]]
+    parked: list[tuple[int, str, str]]
+    trouble: list[tuple[int, str, str]]
+    states: dict[str, int]
+    until: int  # what the coordinator gives back when it has told all of it
+
+
+def collect(board: Board, after: int) -> Report:
+    news, until = board.news(after)
+    tickets, decisions = board.tickets(), {d.number: d for d in board.decisions()}
+    new = dict.fromkeys(int(str(e.detail["number"])) for e in news if e.what == DECISION)
+    moved: dict[int, tuple[str, str]] = {}
+    failed: dict[int, str] = {}
+    for e in news:
+        state = e.detail.get("state")
+        if e.what == "moved" and isinstance(state, list):
+            moved[e.ticket] = (str(state[-1]), e.why)
+        if e.what in {"failed", "away"}:
+            failed[e.ticket] = e.why
+    return Report(
+        [d for d in decisions.values() if d.state == "waiting"],
+        [decisions[n] for n in new if decisions[n].state == "accepted"],
+        [(n, tickets[n].title) for n, (state, _) in moved.items() if state == State.DONE],
+        [
+            (n, tickets[n].title, why)
+            for n, (state, why) in moved.items()
+            if state in {State.PARKED, State.CANCELLED}
+        ],
+        [
+            (n, tickets[n].title, why)
+            for n, why in failed.items()
+            if tickets[n].state not in FINISHED | {State.PARKED}
+        ],
+        dict(Counter(t.state.value for t in tickets.values())),
+        until,
+    )
+
+
+def words(r: Report, name: Callable[[int], str]) -> str:
+    parts: list[tuple[str, list[str]]] = [
+        ("Waits for you, cannot be undone", [decision_line(d, name) for d in r.waiting]),
+        (
+            "Decided by afk, say so if you want something else",
+            [decision_line(d, name) for d in r.decided],
+        ),
+        ("Finished", [f"{name(n)}  {title}" for n, title in r.finished]),
+        ("Put aside", [f"{name(n)}  {title}: {why}" for n, title, why in r.parked]),
+        ("Attention", [f"{name(n)}  {title}: {why[:200]}" for n, title, why in r.trouble]),
+    ]
+    told = [
+        f"{head} ({len(lines)})\n" + "\n".join(f"  {x}" for x in lines)
+        for head, lines in parts
+        if lines
+    ]
+    now = ", ".join(f"{n} {state}" for state, n in r.states.items()) or "no tickets"
+    return "\n\n".join([*(told or ["Nothing new."]), f"The board now: {now}"])
+
+
+def decision_line(d: Decision, name: Callable[[int], str]) -> str:
+    where = f" ({name(d.ticket)})" if d.ticket else ""
+    chosen = f" Chosen: {d.chosen}, because {d.why}." if d.chosen else ""
+    options = f" Options: {'; '.join(d.options)}." if d.options else ""
+    undo = f" To undo it: {d.undo}." if d.undo else ""
+    return f"{d.number}  {d.question}{where}.{chosen}{options}{undo}"

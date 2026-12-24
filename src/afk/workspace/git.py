@@ -59,6 +59,11 @@ class Workspace:
         self._git(self.main, "worktree", "add", "--no-track", str(path), *start)
         return path
 
+    def is_practice(self) -> bool:
+        """The remote is a folder on this machine, so nothing that is pushed gets out."""
+        remote = self._ask(self.main, "remote", "get-url", "--push", "origin")
+        return bool(remote) and (self.main / remote).is_dir()
+
     def fetch(self) -> None:
         self._git(self.main, "fetch", "-q", "origin", self.base)
 

@@ -93,6 +93,7 @@ MIGRATIONS = [
         "commit" TEXT NOT NULL, -- an approval counts only for this one
         words TEXT NOT NULL    -- what the owner said
     ) STRICT;
+    CREATE TABLE mark (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
     """,
 ]
 COLUMNS = (
@@ -100,6 +101,7 @@ COLUMNS = (
     "priority", "order",
 )  # fmt: skip
 KEPT_BACKUPS = 30
+DECISION = "decision"  # one was made or changed
 HISTORY = "history"  # the events that `domain.history` adds up
 
 
@@ -301,6 +303,19 @@ class Board:
         rows = self._db.execute("SELECT ticket, action, logs, tries, not_before, why FROM step")
         return {row[0]: OpenStep(*row) for row in rows}
 
+    def mark(self, name: str) -> int:
+        row = self._db.execute("SELECT value FROM mark WHERE name = ?", (name,)).fetchone()
+        return int(row[0]) if row else 0
+
+    def news(self, after: int) -> tuple[list[Entry], int]:
+        """Everything after the event with this id, and the id of the last one."""
+        rows = self._db.execute(
+            "SELECT id, ticket, at, who, what, why, detail FROM event WHERE id > ? ORDER BY id",
+            (after,),
+        ).fetchall()
+        found = [Entry(t, at, who, what, y, json.loads(d)) for _, t, at, who, what, y, d in rows]
+        return found, int(rows[-1][0]) if rows else after
+
     def decisions(self) -> list[Decision]:
         names = [f.name for f in fields(Decision)]
         columns = ", ".join(f'"{n}"' for n in names)
@@ -440,7 +455,7 @@ class Board:
         with self.write():
             self._db.execute("DELETE FROM step WHERE ticket = ?", (number,))
 
-    def put_decision(self, decision: Decision) -> int:
+    def put_decision(self, decision: Decision, who: str = "afk") -> int:
         """A new one gets the next number. One that has a number replaces that one."""
         with self.write():
             last = self._db.execute("SELECT COALESCE(MAX(number), 0) FROM decision").fetchone()[0]
@@ -454,7 +469,14 @@ class Board:
                 f"INSERT OR REPLACE INTO decision ({columns}) VALUES ({marks})",  # noqa: S608
                 tuple(row.values()),
             )
+            if new.ticket:
+                said = {"number": new.number, "state": new.state, "chosen": new.chosen}
+                self.note(new.ticket, who, DECISION, new.question, said)
             return new.number
+
+    def set_mark(self, name: str, value: int) -> None:
+        with self.write():
+            self._db.execute("INSERT OR REPLACE INTO mark VALUES (?, ?)", (name, value))
 
     def note(self, number: int, who: str, what: str, why: str = "", detail: object = None) -> None:
         with self.write():

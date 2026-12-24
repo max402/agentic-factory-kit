@@ -113,13 +113,13 @@ class Loop:
                 self.board.put_step(replace(step, logs="", why="afk ended in the middle"))
                 self.say(f"{self.name(step.ticket)}: {step.action} starts again")
 
-    def round(self) -> bool:
+    def round(self, *, start: bool = True) -> bool:
         """Takes in what has ended and starts what can start. False: nothing happened."""
         ended = [n for n, future in self.running.items() if future.done()]
         for number in ended:
             self._take_in(number, self.running.pop(number))
         started = False
-        for ticket, step in self.queue():
+        for ticket, step in self.queue() if start else []:
             # One that was started a moment ago may be in the way now.
             if step.action is Action.BUILD and not self.starts(ticket, step, self.board.tickets()):
                 continue

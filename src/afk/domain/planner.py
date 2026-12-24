@@ -62,6 +62,9 @@ ACTIONS: dict[Action, tuple[Role | None, State | None]] = {
 }
 
 
+CANNOT_UNDO = "but the merge cannot be undone"
+
+
 class Waiting(StrEnum):
     """Why a ticket waits. The value says what ends it."""
 
@@ -146,7 +149,7 @@ def _stuck(s: Situation, reason: str) -> Step:
 
 def _merge(s: Situation, reason: str) -> Step:
     if s.cannot_undo and not s.record.allowed:
-        return _ask(f"{reason}, but the merge cannot be undone: {s.cannot_undo}")
+        return _ask(f"{reason}, {CANNOT_UNDO}: {s.cannot_undo}")
     return Step(Action.MERGE, reason)
 
 

@@ -1,0 +1,168 @@
+"""`afk run` and what steers it, and the commands of the daily session."""
+
+import argparse
+import os
+import time
+from collections.abc import Callable
+from dataclasses import asdict
+from functools import partial
+from importlib.resources import files
+from pathlib import Path
+from typing import Protocol
+
+from afk.board.store import Board
+from afk.config.machine import load_machine, machine_file, state_folder
+from afk.config.project import ConfigError, Places, Project, main_checkout
+from afk.domain.lifecycle import FINISHED, State
+from afk.domain.undo import Place
+from afk.engine import owner
+from afk.engine.checks import has_room, run_checks
+from afk.engine.crew import Crew
+from afk.engine.loop import Loop
+from afk.engine.report import MARK, collect, decision_line, words
+from afk.engine.service import Switches, serve
+from afk.workspace.git import Workspace
+
+LEAST_ROOM = 10 * 1024**3  # bytes on the disk for one more checkout
+
+
+class Desk(Protocol):
+    @property
+    def project(self) -> Project: ...
+    @property
+    def board(self) -> Board: ...
+    @property
+    def args(self) -> argparse.Namespace: ...
+    def name(self, number: int) -> str: ...
+    def number(self, text: str) -> int: ...
+    def say(self, data: object, text: str) -> None: ...
+
+
+def loop_of(desk: Desk) -> Loop:
+    project, machine = desk.project, load_machine(machine_file())
+    main, folder = main_checkout(desk.args.project), Places.of(project.key).work
+    return Loop(
+        desk.board,
+        Crew(project, machine, os.environ),
+        Workspace(main, folder, project.base),
+        _state(desk) / "runs",
+        partial(run_checks, project, machine, os.environ),
+        # Without a repository on GitHub nothing gets public.
+        Place(bool(project.repo), project.public_ok, project.deploys),
+        say=lambda text: print(time.strftime("%H:%M:%S"), text, flush=True),
+        has_room=lambda: has_room(folder, LEAST_ROOM),
+    )
+
+
+def _state(desk: Desk) -> Path:
+    return state_folder() / "loops" / desk.project.key.lower()
+
+
+def _run(desk: Desk) -> int:
+    loop = loop_of(desk)
+    if desk.project.repo or not loop.work.is_practice():
+        raise ConfigError(
+            "afk cannot work through GitHub yet. It needs a project without `repo`"
+            " whose origin is a folder on this machine"
+        )
+    if serve(loop, Switches(_state(desk)), until_done=desk.args.until_done):
+        return 0
+    raise ConfigError("the loop of this project runs already")
+
+
+def _status(desk: Desk) -> None:
+    loop, switches = loop_of(desk), Switches(_state(desk))
+    pid, paused = switches.running(), switches.paused.exists()
+    head = f"runs as process {pid}" if pid else "does not run; start it with `afk run`"
+    lines = [f"The loop {head}{', paused' if paused else ''}"]
+    tickets = desk.board.tickets()
+    waits = {
+        n: loop.why(n)
+        for n, t in tickets.items()
+        if t.state not in FINISHED | {State.PARKED, State.IDEA, State.SHAPING}
+    }
+    lines += [f"  {desk.name(n)}  {tickets[n].state}: {why}" for n, why in waits.items()]
+    desk.say({"process": pid, "paused": paused, "tickets": waits}, "\n".join(lines))
+
+
+def _why(desk: Desk) -> None:
+    number = desk.number(desk.args.ticket)
+    why = loop_of(desk).why(number)
+    desk.say({"number": number, "why": why}, why)
+
+
+def _pause(desk: Desk) -> None:
+    Switches(_state(desk)).pause()
+    desk.say({"paused": True}, "paused: what runs is finished, nothing new starts")
+
+
+def _resume(desk: Desk) -> None:
+    Switches(_state(desk)).resume()
+    desk.say({"paused": False}, "goes on")
+
+
+def _stop(desk: Desk) -> None:
+    stopped = Switches(_state(desk)).stop()
+    said = "stops; the next `afk run` repeats what was running" if stopped else "it does not run"
+    desk.say({"stopped": stopped}, said)
+
+
+def _report(desk: Desk) -> None:
+    board = desk.board
+    if desk.args.told is not None:
+        board.set_mark(MARK, desk.args.told)
+        desk.say({"told": desk.args.told}, "the next report starts after this one")
+        return
+    found = collect(board, 0 if desk.args.since == "start" else board.mark(MARK))
+    end = f"\n\nWhen all of it is told: afk report --told {found.until}"
+    desk.say(asdict(found), words(found, desk.name) + end)
+
+
+def _decisions(desk: Desk) -> None:
+    text = " ".join(desk.args.text).lower()
+    found = [
+        d for d in desk.board.decisions() if text in f"{d.question} {d.chosen} {d.why}".lower()
+    ]
+    lines = [f"{d.state:<9}{decision_line(d, desk.name)}" for d in found]
+    desk.say([asdict(d) for d in found], "\n".join(lines) or "none")
+
+
+def _approve(desk: Desk) -> None:
+    said = owner.approve(desk.board, desk.args.number, desk.args.words)
+    desk.say({"number": desk.args.number, "said": said}, said)
+
+
+def _change(desk: Desk) -> None:
+    said = owner.change(desk.board, desk.args.number, desk.args.to, desk.args.words)
+    desk.say({"number": desk.args.number, "said": said}, said)
+
+
+def _session(desk: Desk) -> None:
+    text = (files("afk.cli") / "session.md").read_text(encoding="utf-8")
+    prompt = text.replace("{project}", str(main_checkout(desk.args.project)))
+    desk.say({"prompt": prompt}, prompt)
+
+
+def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
+    run = command(into, "run", _run, "work on the tickets until `afk stop`")
+    run.add_argument("--until-done", action="store_true", help="end when nothing is left to do")
+    command(into, "status", _status, "what runs, and why each open ticket is where it is")
+    why = command(into, "why", _why, "why a ticket is where it is")
+    why.add_argument("ticket")
+    command(into, "pause", _pause, "finish what runs and start nothing new")
+    command(into, "resume", _resume, "end the pause")
+    command(into, "stop", _stop, "end the loop and the agents it runs")
+
+    report = command(into, "report", _report, "the news since the last session")
+    report.add_argument("--since", choices=["last", "start"], default="last")
+    report.add_argument("--told", type=int, metavar="N", help="the owner knows all up to here")
+    decisions = command(into, "decisions", _decisions, "all decisions, or those with a text")
+    decisions.add_argument("text", nargs="*")
+    approve = command(into, "approve", _approve, "allow one step that cannot be undone")
+    approve.add_argument("number", type=int)
+    change = command(into, "change", _change, "decide something else than afk did, or say no")
+    change.add_argument("number", type=int)
+    change.add_argument("to", help="what the owner wants instead")
+    for parser in (approve, change):
+        parser.add_argument("--words", default="", help="what the owner said")
+    command(into, "session", _session, "the prompt for the daily session")

@@ -1,0 +1,75 @@
+from pathlib import Path
+
+import pytest
+
+from afk.board.store import Board, BoardError, Decision
+from afk.domain.history import Worked
+from afk.domain.lifecycle import State
+from afk.engine import owner
+from afk.engine.report import MARK, collect, words
+from tests.engine.test_loop import Outside, board, luck_of, run, ticket
+
+__all__ = ["board"]
+
+
+def name(number: int) -> str:
+    return f"SHOP-{number}"
+
+
+def waiting(board: Board, tmp_path: Path) -> tuple[Outside, int]:
+    n = board.add(ticket(1), "me")
+    outside = Outside(luck_of(1), risky={n})
+    run(board, outside, tmp_path)
+    return outside, n
+
+
+def test_a_yes_merges_and_counts_once(board: Board, tmp_path: Path) -> None:
+    outside, n = waiting(board, tmp_path)
+    owner.approve(board, 1, "yes, 1 is fine")
+    with pytest.raises(BoardError, match="does not wait"):
+        owner.approve(board, 1)
+    run(board, outside, tmp_path)
+    assert board.ticket(n).state is State.DONE
+    assert board.decisions()[0].words == "yes, 1 is fine"
+
+
+def test_a_no_goes_back_to_the_developer_and_is_asked_again(board: Board, tmp_path: Path) -> None:
+    outside, _ = waiting(board, tmp_path)
+    owner.change(board, 1, "keep the table")
+    run(board, outside, tmp_path)
+    assert outside.merges == []
+    assert [d.state for d in board.decisions()] == ["changed", "waiting"]
+    settle = [e.detail["settle"] for e in board.events(1) if e.detail.get("settle")]
+    assert "keep the table" in str(settle)
+
+
+def test_a_yes_for_an_older_change_is_refused(board: Board, tmp_path: Path) -> None:
+    outside, n = waiting(board, tmp_path)
+    board.happened(n, "dev", Worked("another"))
+    with pytest.raises(BoardError, match="another one"):
+        owner.approve(board, 1)
+    assert outside.merges == []
+
+
+def test_another_choice_after_the_merge_makes_a_ticket(board: Board, tmp_path: Path) -> None:
+    n = board.add(ticket(1), "me")
+    run(board, Outside(luck_of(1)), tmp_path)
+    board.put_decision(Decision("How long are searches kept?", "90 days", "short list", n))
+    owner.change(board, 1, "one year")
+    follow = board.ticket(2)
+    assert (follow.discovered_from, follow.state) == (n, State.IDEA)
+    assert "one year" in follow.title
+
+
+def test_the_report_goes_on_where_it_ended(board: Board, tmp_path: Path) -> None:
+    waiting(board, tmp_path)
+    board.add(ticket(2), "me")
+    run(board, Outside(luck_of(1), risky={1}), tmp_path)
+    first = collect(board, board.mark(MARK))
+    text = words(first, name)
+    assert text.startswith("Waits for you, cannot be undone (1)\n  1  approved, but")
+    assert "Finished (1)\n  SHOP-2  Change 2" in text
+    board.set_mark(MARK, first.until)
+    second = collect(board, board.mark(MARK))
+    assert second.finished == []
+    assert len(second.waiting) == 1  # until it is answered

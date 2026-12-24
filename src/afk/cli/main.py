@@ -11,7 +11,7 @@ from pathlib import Path
 
 from afk.board.form import FormError, from_data, to_data
 from afk.board.store import Board, BoardError, Link
-from afk.cli import agents, init
+from afk.cli import agents, init, work
 from afk.config.project import ConfigError, Places, Project, load
 from afk.domain.lifecycle import FINISHED, State
 from afk.domain.priority import open_blockers, order_problems, queue_key, ready_queue
@@ -21,11 +21,13 @@ from afk.engine.crew import Nobody
 from afk.forge.github import GithubError, ask_gh, read_issues
 from afk.forge.sync import ImportReport, MirrorPlan, import_issues, plan_mirror
 from afk.providers.tool import ToolError
+from afk.workspace.git import GitError
 
 ERRORS = (
     BoardError,
     ConfigError,
     FormError,
+    GitError,
     GithubError,
     Nobody,
     ToolError,
@@ -368,6 +370,7 @@ def _parser() -> argparse.ArgumentParser:
     sync.add_argument("--dry-run", action="store_true", help="only show what would be sent")
     init.add(commands)
     agents.add(commands)
+    work.add(_command, commands)
     return parser
 
 
