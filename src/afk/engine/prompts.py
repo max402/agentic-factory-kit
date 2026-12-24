@@ -40,6 +40,19 @@ def ticket_text(ticket: Ticket, name: str) -> str:
     return "\n".join(lines)
 
 
+def product(brief: str) -> str:
+    """For those who decide what is built and how. It ends a prompt's ticket."""
+    if not brief:
+        return ""
+    return f"""
+
+## The product
+
+What the owner has said about the whole product. The ticket comes first where the two differ.
+
+{brief}"""
+
+
 def earlier(commit: str) -> str:
     """For the parts of a ticket that was split after work on it had begun."""
     return f"""

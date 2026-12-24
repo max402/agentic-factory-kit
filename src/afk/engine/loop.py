@@ -1105,12 +1105,13 @@ class Loop:
 
     def _architect(self, ticket: Ticket, s: Situation, logs: Path) -> Work:
         n, turn = ticket.number, self._next_turn()
+        brief = prompts.product(self.board.brief())
 
         def work() -> Apply:
             try:
                 path = self.work.prepare(n)
                 text = prompts.ticket_text(ticket, self.name(n))
-                prompt = prompts.architect(text, self.work.change(n).text)
+                prompt = prompts.architect(text + brief, self.work.change(n).text)
             except BaseException:
                 turn[1].set()
                 raise
@@ -1143,6 +1144,7 @@ class Loop:
             whole = prompts.ticket_text(self.board.ticket(parent), self.name(parent))
             text += f"\n\nIt is one part of this bigger one. Work out only the part.\n\n{whole}"
             text += self._earlier(ticket)
+        text += prompts.product(self.board.brief())
         prompt = prompts.shape(text, wrong, profiles, self._levels(), may_split=may_split)
         has = [c.id for c in ticket.criteria]
 
@@ -1284,6 +1286,7 @@ class Loop:
         past = [f"{e.at} {e.who}: {e.what} {e.why[:300]}" for e in self.board.events(n)][-40:]
         may_split, has = not self._is_a_part(ticket), [c.id for c in ticket.criteria]
         text = prompts.ticket_text(ticket, self.name(n))
+        text += prompts.product(self.board.brief())
         prompt = prompts.decide(text, step.reason, past, may_split=may_split)
 
         def work() -> Apply:

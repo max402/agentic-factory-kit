@@ -98,12 +98,21 @@ MIGRATIONS = [
     """
     ALTER TABLE decision ADD COLUMN matters INTEGER NOT NULL DEFAULT 0; -- the owner should hear it
     """,
+    """
+    CREATE TABLE brief (       -- what the product is for; the last one counts
+        number INTEGER PRIMARY KEY,
+        at TEXT NOT NULL,
+        who TEXT NOT NULL,
+        text TEXT NOT NULL
+    ) STRICT;
+    """,
 ]
 COLUMNS = (
     "number", "kind", "title", "state", "waiting", "lane", "size", "level", "infrastructure",
     "priority", "order",
 )  # fmt: skip
 KEPT_BACKUPS = 30
+LONGEST_BRIEF = 6000  # characters, because agents get it with their tickets
 DECISION = "decision"  # one was made or changed
 HISTORY = "history"  # the events that `domain.history` adds up
 
@@ -346,6 +355,10 @@ class Board:
             for d in found
         ]
 
+    def brief(self) -> str:
+        row = self._db.execute("SELECT text FROM brief ORDER BY number DESC LIMIT 1").fetchone()
+        return str(row[0]) if row else ""
+
     def changed_by_others(self, who: str) -> set[int]:
         """Tickets that somebody other than `who` has touched."""
         rows = self._db.execute("SELECT DISTINCT ticket FROM event WHERE who <> ?", (who,))
@@ -517,6 +530,17 @@ class Board:
                 said = {"number": new.number, "state": new.state, "chosen": new.chosen}
                 self.note(new.ticket, who, DECISION, new.question, said)
             return new.number
+
+    def put_brief(self, text: str, who: str) -> None:
+        """The earlier ones stay in the file."""
+        text = text.strip()
+        if not text:
+            raise BoardError("the brief is empty")
+        if len(text) > LONGEST_BRIEF:
+            raise BoardError(f"the brief has {len(text)} characters, {LONGEST_BRIEF} at most")
+        with self.write():
+            at = self._now().isoformat(timespec="seconds")
+            self._db.execute("INSERT INTO brief (at, who, text) VALUES (?, ?, ?)", (at, who, text))
 
     def set_mark(self, name: str, value: int) -> None:
         with self.write():

@@ -125,6 +125,11 @@ def program(tool: Tool, env: Mapping[str, str]) -> str:
     return found
 
 
+def talk(tool: Tool, prompt: str, env: Mapping[str, str]) -> list[str]:
+    """Opens it for the owner, in the owner's own setup. All of them take the first words so."""
+    return [program(tool, env), prompt]
+
+
 def ask(command: Sequence[str], env: Mapping[str, str], cwd: Path | None = None) -> str:
     """Runs a short command of a tool and returns what it prints."""
     try:

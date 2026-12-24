@@ -98,6 +98,9 @@ When the checks of the base branch itself fail, afk makes a bug ticket for it wi
 | `afk approve 14` | Allows one step that cannot be undone |
 | `afk login on`, `off`, `show` | macOS: starts the loop at each login, and again after a breakdown. `show` prints the file and changes nothing |
 | `afk session` | The instructions for a coding tool that goes through the news with you |
+| `afk coordinator claude` | Opens that tool with these instructions. In a new project the first talk is about the product: it ends with a brief and the first milestones |
+| `afk session --task` | The text for a scheduled task of your coding tool, so that the session starts by itself every day |
+| `afk brief` | What the product is for, as you said it. The agents who plan tickets and judge the design get it |
 
 **What waits for you.** afk decides by itself and reports it. Only what cannot be undone waits: a merge that may lose data, release, deploy, or change access or guards, and one that an agent has doubts about. A yes counts for that one change.
 

@@ -2,6 +2,9 @@
 
 import argparse
 import os
+import shlex
+import shutil
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import asdict, replace
@@ -29,7 +32,8 @@ from afk.forge.issues import Copies, copy_now
 from afk.forge.pulls import Pulls
 from afk.forge.sync import MirrorPlan, import_issues
 from afk.machine.login import AtLogin
-from afk.providers.catalog import STEERING
+from afk.providers.catalog import STEERING, tool_of
+from afk.providers.tool import talk
 from afk.workspace.code import OwnCode
 from afk.workspace.git import Workspace
 
@@ -243,9 +247,38 @@ def _change(desk: Desk) -> None:
 
 
 def _session(desk: Desk) -> None:
-    text = (files("afk.cli") / "session.md").read_text(encoding="utf-8")
-    prompt = text.replace("{project}", str(main_checkout(desk.args.project)))
+    prompt = _prompt(desk, "first.md" if desk.args.first else "session.md")
+    if desk.args.task:
+        prompt = _prompt(desk, "task.md")
     desk.say({"prompt": prompt}, prompt)
+
+
+def _prompt(desk: Desk, name: str) -> str:
+    text = (files("afk.cli") / name).read_text(encoding="utf-8")
+    program = shlex.join([sys.executable, "-P", "-m", "afk.cli.main"])
+    text = text.replace("{program}", shutil.which("afk") or program)
+    return text.replace("{project}", str(main_checkout(desk.args.project).resolve()))
+
+
+def _coordinator(desk: Desk) -> None:
+    """Becomes the coding tool, so that the owner can talk to it."""
+    provider = load_machine(machine_file()).provider(desk.args.tool)
+    first = desk.args.first or not (desk.board.brief() or desk.board.tickets())
+    prompt = _prompt(desk, "first.md" if first else "session.md")
+    command = talk(tool_of(provider), prompt, os.environ)
+    os.chdir(main_checkout(desk.args.project))
+    os.execv(command[0], command)  # noqa: S606
+
+
+def _brief(desk: Desk) -> None:
+    if desk.args.file:
+        source = desk.args.file
+        text = sys.stdin.read() if source == "-" else Path(source).read_text(encoding="utf-8")
+        desk.board.put_brief(text, desk.args.by)
+        desk.say({"saved": True}, "saved; the analyst and the architect get it from now on")
+        return
+    text = desk.board.brief()
+    desk.say({"brief": text}, text or "there is none; `afk session --first` leads to one")
 
 
 def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
@@ -282,4 +315,15 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     change.add_argument("to", help="what the owner wants instead")
     for parser in (approve, change):
         parser.add_argument("--words", default="", help="what the owner said")
-    command(into, "session", _session, "the prompt for the daily session")
+    session = command(into, "session", _session, "the prompt for the daily session")
+    kinds = session.add_mutually_exclusive_group()
+    kinds.add_argument("--first", action="store_true", help="for the first talk about a product")
+    kinds.add_argument(
+        "--task", action="store_true", help="the short text for a scheduled task that starts it"
+    )
+    talk_to = command(into, "coordinator", _coordinator, "open a coding tool and talk to it")
+    talk_to.add_argument("tool", help="its name, or that of a provider in machine.toml")
+    talk_to.add_argument("--first", action="store_true", help="talk about the product first")
+    brief = command(into, "brief", _brief, "what the product is for, as the owner said it")
+    brief.add_argument("--file", metavar="FILE", help="save this text; - for stdin")
+    brief.add_argument("--by", default="owner", help="who does this (default: owner)")

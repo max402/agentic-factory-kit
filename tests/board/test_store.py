@@ -234,7 +234,7 @@ def test_one_backup_a_day_that_can_be_opened(tmp_path: Path) -> None:
                 new(board)
     kept = sorted(backups.iterdir())
     assert len(kept) == 30
-    assert kept[-1].name == "2026-02-09-v3.db"
+    assert kept[-1].name == "2026-02-09-v4.db"
     with Board.open(kept[-1]) as board:
         assert len(board.tickets()) == 78
 
@@ -278,3 +278,13 @@ def test_decisions_of_an_older_board_are_kept(
     monkeypatch.undo()
     with Board.open(path) as board:
         assert [(d.question, d.matters) for d in board.decisions()] == [("Q?", False)]
+
+
+def test_the_last_brief_counts(board: Board) -> None:
+    assert board.brief() == ""
+    board.put_brief("A shop.\n", "owner")
+    board.put_brief("A shop for books.", "owner")
+    assert board.brief() == "A shop for books."
+    for wrong in (" ", "x" * 6001):
+        with pytest.raises(BoardError, match="the brief"):
+            board.put_brief(wrong, "owner")

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -79,6 +80,47 @@ def test_report_and_session(afk: Say, shop: Path) -> None:
     assert "afk approve N" in (text := afk("session")[1])
     assert str(shop) in text
     assert afk("approve", "1")[0] == 1
+
+
+def test_the_first_talk_leads_to_a_brief(afk: Say, shop: Path) -> None:
+    assert "no product brief" in afk("report")[1]
+    assert "afk brief --file -" in afk("session", "--first")[1]
+    file = shop / "brief.md"
+    file.write_text("A shop for books.\n", encoding="utf-8")
+    afk("brief", "--file", str(file))
+    assert afk("brief")[1] == "A shop for books.\n"
+    assert "no product brief" not in afk("report")[1]
+
+
+def test_a_task_starts_the_session_wherever_it_runs(afk: Say, shop: Path) -> None:
+    text = afk("session", "--task")[1]
+    assert f"--project {shop} session" in text
+    assert "{" not in text
+
+
+def test_the_coordinator_is_a_tool_of_the_owner(
+    afk: Say, shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "tools/codex"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(program.parent))
+    monkeypatch.chdir(shop)
+    started: list[list[str]] = []
+    monkeypatch.setattr(os, "execv", lambda _, command: started.append(command))
+    afk("coordinator", "codex")  # nothing is on the board yet
+    afk("brief", "--file", str(_brief_file(tmp_path)))
+    afk("coordinator", "codex")
+    assert [c[0] for c in started] == [str(program)] * 2
+    assert "first\ntalk" in started[0][1]
+    assert "afk report" in started[1][1]
+
+
+def _brief_file(folder: Path) -> Path:
+    file = folder / "brief.md"
+    file.write_text("A shop.", encoding="utf-8")
+    return file
 
 
 def test_checks_stop_at_the_first_that_fails(

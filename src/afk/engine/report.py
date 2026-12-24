@@ -1,11 +1,17 @@
 """The news for the owner. Only facts from the board; the coordinator puts them into words."""
 
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
-from afk.board.store import DECISION, Board, Decision
+from afk.board.history import event_from_data
+from afk.board.store import DECISION, HISTORY, Board, Decision, Entry
+from afk.domain.history import ArchitectReviewed, Reviewed
 from afk.domain.lifecycle import FINISHED, State
+from afk.domain.milestones import Progress, milestones
+from afk.domain.review import Verdict
 
 MARK = "reported"
 UNPROVEN = "unproven"
@@ -25,6 +31,9 @@ class Report:
     unproven: list[tuple[int, str, str]]
     found: list[tuple[int, str]]  # by afk, while it worked on something else
     split: list[tuple[int, str, list[int], str]]
+    milestones: list[Progress]
+    sent_back: int  # reviews that asked for a repair
+    has_brief: bool
     states: dict[str, int]
     until: int  # what the coordinator gives back when it has told all of it
 
@@ -36,7 +45,7 @@ def news_of_decisions(board: Board, after: int) -> list[Decision]:
     return [d for d in board.decisions() if d.number in new]
 
 
-def collect(board: Board, after: int) -> Report:
+def collect(board: Board, after: int, now: float | None = None) -> Report:
     news, until = board.news(after)
     tickets, decisions = board.tickets(), board.decisions()
     moved: dict[int, tuple[str, str]] = {}
@@ -77,9 +86,30 @@ def collect(board: Board, after: int) -> Report:
             for e in news
             if e.what == SPLIT
         ],
+        milestones(tickets, _finished_at(board), time.time() if now is None else now),
+        sum(_sent_back(e) for e in news),
+        bool(board.brief()),
         dict(Counter(t.state.value for t in tickets.values())),
         until,
     )
+
+
+def _sent_back(entry: Entry) -> bool:
+    if entry.what != HISTORY:
+        return False
+    event = event_from_data(entry.detail["event"])  # type: ignore[arg-type]
+    if isinstance(event, ArchitectReviewed):
+        return not event.approved
+    back = {Verdict.CHANGES_REQUESTED, Verdict.SENIOR, Verdict.OWNER}
+    return isinstance(event, Reviewed) and event.verdict in back
+
+
+def _finished_at(board: Board) -> dict[int, float]:
+    return {
+        e.ticket: datetime.fromisoformat(e.at).timestamp()
+        for e in board.noted("moved")
+        if isinstance(state := e.detail.get("state"), list) and state[-1] == State.DONE
+    }
 
 
 def _numbers(value: object) -> list[int]:
@@ -116,8 +146,25 @@ def words(r: Report, name: Callable[[int], str]) -> str:
     ]
     if r.small:
         told.append(f"Smaller decisions: {r.small}. `afk decisions --new` lists them.")
+    if r.finished or r.sent_back:
+        told.append(f"In short: {len(r.finished)} finished, {r.sent_back} sent back by a review")
     now = ", ".join(f"{n} {state}" for state, n in r.states.items()) or "no tickets"
-    return "\n\n".join([*(told or ["Nothing new."]), f"The board now: {now}"])
+    told = told or ["Nothing new."]
+    if goals := [f"  {_milestone_line(m, name)}" for m in r.milestones if m.total]:
+        told.append("\n".join(["Milestones", *goals]))
+    told.append(f"The board now: {now}")
+    if not r.has_brief:
+        told.append("There is no product brief yet: `afk session --first` leads to one.")
+    return "\n\n".join(told)
+
+
+def _milestone_line(m: Progress, name: Callable[[int], str]) -> str:
+    when = "no date yet"
+    if m.expected is not None:
+        when = f"done about {datetime.fromtimestamp(m.expected).astimezone():%d %B %Y}"
+    elif m.done == m.total:
+        when = "nothing is left in it"
+    return f"{name(m.number)}  {m.title}: {m.done} of {m.total} done, {when}"
 
 
 def decision_line(d: Decision, name: Callable[[int], str]) -> str:

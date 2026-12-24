@@ -1,11 +1,13 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from afk.board.store import Board, BoardError, Decision
-from afk.domain.history import Worked
+from afk.domain.history import Reviewed, Worked
 from afk.domain.lifecycle import State
-from afk.domain.tickets import Ticket
+from afk.domain.review import Verdict
+from afk.domain.tickets import Kind, Ticket
 from afk.engine import owner
 from afk.engine.crew import Task
 from afk.engine.report import MARK, collect, words
@@ -111,3 +113,13 @@ def test_a_wish_tells_one_decision_at_most(board: Board, tmp_path: Path) -> None
     board.move(board.add(Ticket(0, "A wish"), "me"), State.SHAPING, "me")
     run(board, Eager(luck_of(1)), tmp_path)
     assert [d.matters for d in board.decisions()] == [True, False, False]
+
+
+def test_the_report_tells_how_far_a_milestone_is(board: Board) -> None:
+    epic = board.add(replace(ticket(1), title="Offline", kind=Kind.EPIC), "me")
+    done, _ = (board.add(ticket(n, part_of=epic), "me") for n in (2, 3))
+    event = Reviewed(Verdict.CHANGES_REQUESTED, "abc")
+    board.happened(done, "reviewer", event)
+    text = words(collect(board, 0), name)
+    assert "SHOP-1  Offline: 0 of 2 done, no date yet" in text
+    assert "0 finished, 1 sent back" in text
