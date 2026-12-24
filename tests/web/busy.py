@@ -127,6 +127,8 @@ def _bring(board: Board, n: int, where: State) -> None:
 def _ran(board: Board, n: int, who: str, role: str, tokens: int) -> None:
     agent = {"name": who, "provider": "north"}
     detail = {"role": role, "agent": agent, "tokens": [tokens, 9000], "seconds": 700}
+    if role == "dev":
+        detail["try_it"] = "Open the list"
     board.note(n, who, "ran", "", detail)
     if n == 6 and role == "dev":
         board.note(n, "cleo", "wasted", "it gave no answer", detail)
@@ -138,6 +140,7 @@ def _decide(board: Board, clock: Clock) -> None:
     board.put_decision(old, "ada")
     _, until = board.news(0)
     board.set_mark(MARK, until)
+    board.put_talk(until, 14, "The shop is on track.")
     clock.ago(0.4)
     board.put_decision(
         Decision("Which days can be chosen?", "Monday to Saturday", "The shop is closed on "
@@ -150,6 +153,8 @@ def _decide(board: Board, clock: Clock) -> None:
         Decision(
             "Approved, but the merge cannot be undone: it deletes a table", "",
             "only the owner can decide this", 11, ("merge it", "send it back"), "", "waiting",
+            effects=("The old prices go", "The table stays"), lost="All prices before 2025",
+            advice="No, unless there is a copy",
         )
     )  # fmt: skip
     board.move(9, State.PARKED, "afk", "nobody can build it yet")

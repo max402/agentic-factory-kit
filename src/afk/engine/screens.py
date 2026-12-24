@@ -119,6 +119,7 @@ class Day:
     finished: int = 0
     sent_back: int = 0
     tokens: int = 0
+    talked: float = 0  # minutes of the owner's time
 
 
 @dataclass
@@ -345,6 +346,9 @@ def results(board: Board, around: Around) -> Results:
         if e.what in RUNS:
             day.tokens += _tokens(e)
             _count(agents.setdefault(e.who, AgentResult(e.who)), e)
+    for talk in board.talks():
+        if day := days.get(datetime.fromisoformat(talk.at).astimezone().date()):
+            day.talked += talk.minutes or 0
     order = sorted(agents.values(), key=lambda a: -a.runs)
     return Results(list(days.values()), order, len(done), len(done - back))
 

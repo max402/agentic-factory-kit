@@ -19,6 +19,7 @@ from afk.config.project import parse
 from afk.domain.lifecycle import State
 from afk.engine import screens
 from afk.engine.around import Around, look_around
+from afk.engine.report import MARK
 from afk.web import server
 from afk.web.html import el, join, linked
 from afk.web.server import Server, Site
@@ -274,3 +275,18 @@ def test_html_escapes_what_was_not_built_here() -> None:
 def test_the_command_tells_what_is_wrong(places: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--project", str(places), "dashboard", "--port", "0"]) == 1
     assert "not inside a git checkout" in capsys.readouterr().err
+
+
+def test_the_owner_sees_what_a_yes_means_and_how_to_try_what_is_new(
+    places: Path, port: int
+) -> None:
+    with Board.open(board_of(places)) as board:
+        board.set_mark(MARK, 0)
+    today = text(ask(port, "/")[1])
+    assert "The shop is on track." in today
+    assert "Try it: Open the list" in today
+    assert "Gone for good: All prices before 2025" in today
+    decision = text(ask(port, "/decision/4")[1])
+    for part in ("The old prices go", "The table stays", "No, unless there is a copy"):
+        assert part in decision
+    assert "Your minutes in talks" in text(ask(port, "/results")[1])

@@ -209,7 +209,7 @@ def today(around: Around, t: Today) -> list[Part]:
         el("p", f"{datetime.fromtimestamp(now).astimezone():%A %-d %B}. Since your last talk"
            + (f" {words.when(seconds(t.talk.at), now)}" if t.talk else ""), class_="quiet"),
         el("h1", _headline(t)),
-        el("p", t.talk.state, class_="big") if t.talk and t.talk.state else None,
+        el("p", t.talk.state, class_="big state") if t.talk and t.talk.state else None,
         _columns([el("p", "There is nothing new to tell.")] if quiet else wide, narrow),
     ]  # fmt: skip
 
@@ -728,6 +728,9 @@ def results(r: Results) -> list[Part]:
             _chart("Tickets finished", r.days, [d.finished for d in r.days]),
             _chart("Changes sent back by a review", r.days, [d.sent_back for d in r.days]),
             _chart("Tokens used, in millions", r.days, [round(d.tokens / 1e6, 1) for d in r.days]),
+            _chart("Your minutes in talks", r.days, [round(d.talked) for d in r.days])
+            if any(d.talked for d in r.days)
+            else None,
             class_="charts",
         ),
         _section(
