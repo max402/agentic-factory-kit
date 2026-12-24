@@ -17,6 +17,7 @@ from afk.domain.lifecycle import FINISHED, State
 from afk.domain.priority import open_blockers, order_problems, queue_key, ready_queue
 from afk.domain.priority import settle_priorities as settle
 from afk.domain.tickets import Kind, Lane, Priority, Size, Ticket
+from afk.engine import owner
 from afk.engine.crew import Nobody
 from afk.forge.github import GithubError, ask_gh, read_issues
 from afk.forge.issues import MOST
@@ -113,7 +114,7 @@ def _ticket_edit(desk: Desk) -> None:
         if changes:
             changed = board.edit(number, changes, args.by, args.why, version=args.if_version)
         if args.state:
-            board.move(number, State(args.state), args.by, args.why)
+            owner.move(board, number, State(args.state), args.by, args.why)
             changed.append("state")
     said = f"changed {', '.join(changed)}" if changed else "nothing was different"
     desk.say({"number": number, "changed": changed}, f"{desk.name(number)}: {said}")

@@ -12,6 +12,7 @@ from afk.board.store import Board
 from afk.domain.lifecycle import Role, State
 from afk.domain.staffing import Candidate
 from afk.domain.tickets import Lane, Ticket
+from afk.engine import owner
 from afk.engine.answers import BadAnswerError, Part, count_tests, last_object
 from afk.engine.crew import Done, Task
 from afk.providers.tool import Outcome, Reply
@@ -301,3 +302,42 @@ def test_a_decision_knows_what_the_architect_has_asked_for(world: World) -> None
     world.run()
     assert "## What was asked for last\n\n- Remove the compiled files." in asked[0]
     assert world.board.ticket(n).state is State.CANCELLED
+
+
+def test_a_ticket_that_is_taken_up_again_gets_a_new_round(world: World) -> None:
+    n, fails = world.add(1), [True]
+
+    def agents(task: Task, start: Start) -> Done:
+        if task.role in {Role.DEV, Role.SENIOR_DEV} and fails[0]:
+            return Done(DEV, Reply(Outcome.OK, '{"can_be_undone": "yes"}'), task.logs or Path())
+        done = start(task, lambda: None)
+        if task.role is not Role.ANALYST:
+            return done
+        text = json.dumps({"choice": "go_on", "why": "w"})
+        return replace(done, reply=replace(done.reply, text=text))
+
+    around(world, agents)
+    world.run()
+    assert world.board.ticket(n).state is State.PARKED
+    fails[0] = False
+    owner.move(world.board, n, State.READY, "owner")
+    world.run()
+    assert world.board.ticket(n).state is State.DONE
+
+
+def test_a_reviewed_ticket_can_be_taken_up_again(world: World) -> None:
+    n, answers = world.add(1), [False]
+
+    def agents(task: Task, start: Start) -> Done:
+        done = start(task, lambda: None)
+        if task.role is Role.REVIEWER and not answers[0]:
+            return replace(done, reply=replace(done.reply, text="Looks good."))
+        return done
+
+    around(world, agents)
+    world.run()
+    assert world.board.ticket(n).state is State.PARKED
+    answers[0] = True
+    owner.move(world.board, n, State.READY, "owner")
+    world.run()
+    assert world.board.ticket(n).state is State.DONE

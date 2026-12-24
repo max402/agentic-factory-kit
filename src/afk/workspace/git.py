@@ -84,13 +84,18 @@ class Workspace:
 
     @staticmethod
     def _clear_half_made(path: Path) -> None:
-        """git locks a checkout while it makes it. Nobody has worked in one that stayed so."""
+        """git died while it made the checkout, so nobody has worked in it.
+
+        Its lock is still there then, or it has not listed the files yet.
+        """
         with suppress(OSError):
             points_to = (path / ".git").read_text(encoding="utf-8").partition("gitdir: ")[2]
             place = Path(points_to.strip())
-            if (place / "locked").read_text(encoding="utf-8").strip() == "initializing":
+            lock = place / "locked"
+            making = lock.exists() and lock.read_text(encoding="utf-8").strip() == "initializing"
+            if place.is_dir() and (making or not (place / "index").exists()):
                 shutil.rmtree(path)
-                (place / "locked").unlink()
+                lock.unlink(missing_ok=True)
 
     def is_practice(self) -> bool:
         """The remote is a folder on this machine, so nothing that is pushed gets out."""

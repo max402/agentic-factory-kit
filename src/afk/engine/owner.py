@@ -12,6 +12,17 @@ OWNER = "owner"
 AT_WORK = {State.BUILDING, State.CHECKING, State.REVIEWING, State.REPAIRING, State.MERGING}
 
 
+def move(board: Board, number: int, to: State, who: str, why: str = "") -> None:
+    """A ticket that was put aside gets a new round. Else it would be put aside again at once."""
+    with board.write():
+        aside, history = board.ticket(number).state is State.PARKED, board.history(number)
+        if aside and to is State.READY and add_up(history).commit:
+            to = State.CHECKING  # it is built already and goes on from there
+        board.move(number, to, who, why)
+        if aside and to not in FINISHED and history:
+            board.happened(number, who, OwnerAnswered(Grant.FRESH_BUDGET), why)
+
+
 def decision(board: Board, number: int) -> Decision:
     found = next((d for d in board.decisions() if d.number == number), None)
     if not found:
