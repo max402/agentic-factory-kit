@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Event as Signal
 from typing import Protocol
 
+from afk.board.form import from_data
 from afk.board.store import Board, Decision, Entry, OpenStep
 from afk.config.project import Project
 from afk.domain.history import (
@@ -174,8 +175,11 @@ class Loop:
             return step.waiting in (Waiting.CI, Waiting.ENVIRONMENT) and bool(self.project.checks)
         if step.action is Action.ASK_OWNER:
             return not self._is_asked(ticket, step)
-        if step.action in {Action.NOTHING, Action.SHAPE, Action.RUN_QA}:
-            return False  # not built yet: the analyst and QA
+        if step.action is Action.SHAPE:
+            # An idea stays one until somebody wants it.
+            return ticket.state is State.SHAPING and self.has_room()
+        if step.action in {Action.NOTHING, Action.RUN_QA}:
+            return False  # QA is not built yet
         if step.action is Action.BUILD and ticket.state is State.READY:
             return self.has_room() and not self._in_the_way(ticket, tickets)
         return True
@@ -221,7 +225,9 @@ class Loop:
         got = next_step(self.situation(ticket, tickets))
         if got.action is Action.BUILD and (others := self._in_the_way(ticket, tickets)):
             return f"waits for {', '.join(map(self.name, others))}, which change the same files"
-        if got.action in {Action.SHAPE, Action.RUN_QA}:
+        if got.action is Action.SHAPE and ticket.state is State.IDEA:
+            return "an idea; `--state shaping` makes afk work it out"
+        if got.action is Action.RUN_QA:
             return f"{got.reason}; afk cannot do this step yet"
         if got.action is Action.WAIT and got.waiting is Waiting.DEPENDENCIES:
             return f"waits for {', '.join(map(self.name, open_blockers(ticket, tickets)))}"
@@ -277,6 +283,8 @@ class Loop:
             return self._review(ticket, s, logs)
         if step.action is Action.ARCHITECT_REVIEW:
             return self._architect(ticket, s, logs)
+        if step.action is Action.SHAPE:
+            return self._shape(ticket, logs)
         if step.action is Action.DECIDE:
             return self._decide(ticket, step, logs, tries)
         if step.action is Action.MERGE:
@@ -319,6 +327,11 @@ class Loop:
             self.board.note(number, WHO, "failed", f"{action}: {error}", detail)
             if tries >= MOST_TRIES and action in WRITING:
                 self._give_up(number, action, str(error))
+                return
+            if tries >= MOST_TRIES and action is Action.SHAPE:
+                with self.board.write():
+                    self.board.end_step(number)
+                    self.board.move(number, State.PARKED, WHO, f"cannot be worked out: {error}")
                 return
         why = str(error) or type(error).__name__
         self.board.put_step(OpenStep(number, action, "", tries, now + wait, why))
@@ -430,6 +443,8 @@ class Loop:
                     turn[1].set()
                     return lambda: self._worked(n, step, head, None)
                 left_over = self.work.dirty(n)
+                if not left_over and not self.work.started(n):
+                    self.work.bring_up_to_date(n)  # the checkout may be from the shaping
                 if s.record.conflict and not left_over:
                     self.work.bring_up_to_date(n, keep_conflict=True)
                 if step.action is Action.BUILD:
@@ -591,6 +606,32 @@ class Loop:
             return apply
 
         return work
+
+    def _shape(self, ticket: Ticket, logs: Path) -> Work:
+        n, turn = ticket.number, self._next_turn()
+        last = self.board.events(n)[-1]
+        wrong = last.why if last.what == "failed" else ""
+        prompt = prompts.shape(prompts.ticket_text(ticket, self.name(n)), wrong)
+
+        def work() -> Apply:
+            try:
+                path = self.work.prepare(n)
+            except BaseException:
+                turn[1].set()
+                raise
+            done = self._run(Task(Role.ANALYST, prompt, path, 1, (), logs), turn)
+            shaped = answers.read_shape(done.reply.text)
+            return lambda: self._shaped(n, done, shaped)
+
+        return work
+
+    def _shaped(self, n: int, done: Done, shaped: answers.Shaped) -> None:
+        who = done.agent.name
+        self._note_run(n, Role.ANALYST, done)
+        self.board.edit(n, from_data(shaped.fields) | {"open_questions": ()}, who, "worked out")
+        for d in shaped.decisions:
+            self.board.put_decision(Decision(d.question, d.answer, d.why, n, d.options), who)
+        self.board.move(n, State.READY, WHO, "worked out")
 
     def _decide(self, ticket: Ticket, step: Step, logs: Path, tries: int) -> Work:
         n, turn = ticket.number, self._next_turn()

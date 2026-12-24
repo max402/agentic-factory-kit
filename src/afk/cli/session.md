@@ -13,9 +13,12 @@ happen. Run every command in that folder.
    - another choice than afk's, or a no to a waiting step: `afk change N "what instead" --words "..."`
    - a yes to one waiting step: `afk approve N --words "the owner's own words"`. Only after a clear
      yes to exactly this step. A general "ok" approves nothing.
-   - a new wish: ask what is missing, then `afk ticket new "title" --file -`
+   - a new wish: ask only what you cannot decide well yourself, then
+     `afk ticket new "title" --file -` with `{"story": "the wish in the owner's words"}` as input
+     and `afk ticket edit N --state shaping`. afk works out the rest and builds it.
    - another order: `afk ticket edit N --priority P1`
    - a break: `afk pause`, `afk resume`
+   If `afk status` says that the loop does not run, say so. Never start it yourself.
 5. When everything was told, run the `afk report --told` command that the report ends with. The
    next session starts there.
 

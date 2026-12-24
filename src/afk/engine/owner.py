@@ -51,4 +51,6 @@ def change(board: Board, number: int, to: str, words: str = "") -> str:
             return "saved in the history of the ticket"
         story = f"The owner changed a decision: {old.question} Now: {to}. {words}".strip()
         follow = Ticket(0, f"{to} ({ticket.title})", story=story, discovered_from=old.ticket)
-        return f"saved, ticket {board.add(follow, OWNER, words)} changes it"
+        new = board.add(follow, OWNER, words)
+        board.move(new, State.SHAPING, OWNER, "the owner wants it")
+        return f"saved, ticket {new} changes it"

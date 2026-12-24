@@ -57,7 +57,7 @@ def test_another_choice_after_the_merge_makes_a_ticket(board: Board, tmp_path: P
     board.put_decision(Decision("How long are searches kept?", "90 days", "short list", n))
     owner.change(board, 1, "one year")
     follow = board.ticket(2)
-    assert (follow.discovered_from, follow.state) == (n, State.IDEA)
+    assert (follow.discovered_from, follow.state) == (n, State.SHAPING)
     assert "one year" in follow.title
 
 

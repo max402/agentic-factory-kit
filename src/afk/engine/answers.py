@@ -121,6 +121,35 @@ def read_choice(text: str) -> Choice:
     )
 
 
+SHAPED = ("story", "tasks", "criteria", "out_of_scope", "files", "size", "level", "lane")
+
+
+@dataclass(frozen=True)
+class Shaped:
+    fields: dict[str, object]  # of the ticket, as plain data
+    decisions: tuple[Choice, ...]  # what the ticket had left open
+
+
+def read_shape(text: str) -> Shaped:
+    data = last_object(text)
+    if missing := [name for name in SHAPED if name not in data]:
+        raise BadAnswerError(f"the ticket has no {', '.join(missing)}")
+    try:
+        decisions = tuple(
+            Choice(
+                None,
+                str(d["question"]),
+                str(d["why"]),
+                tuple(str(o) for o in d.get("options") or ()),
+                str(d["chosen"]),
+            )
+            for d in data.get("decisions") or ()
+        )
+    except (KeyError, TypeError, AttributeError) as error:
+        raise BadAnswerError(f"a decision does not have the form: {error!r}") from error
+    return Shaped({name: data[name] for name in SHAPED}, decisions)
+
+
 def _undo(data: Mapping[str, Any]) -> Undo:
     try:
         return Undo(str(data.get("can_be_undone")).lower())

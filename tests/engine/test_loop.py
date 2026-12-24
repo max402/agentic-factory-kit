@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from afk.board.form import to_data
 from afk.board.store import Board
 from afk.config.project import Project
 from afk.domain.history import Ci
@@ -17,6 +18,7 @@ from afk.domain.planner import Action
 from afk.domain.staffing import Candidate
 from afk.domain.tickets import Criterion, Lane, Method, Priority, Proof, Size, Ticket
 from afk.domain.undo import Place
+from afk.engine.answers import SHAPED
 from afk.engine.checks import Checked
 from afk.engine.crew import Done, Nobody, Task
 from afk.engine.loop import Loop
@@ -153,6 +155,12 @@ class Outside:
         if task.role is Role.ARCHITECT:
             found = ["a second way"] if bad else []
             return {"approved": not bad, "findings": found, "can_be_undone": "yes"}
+        if task.role is Role.ANALYST and "Turn this wish" in task.prompt:
+            proof = {"method": "ci", "name": "test_wish"}
+            criteria: list[object] = [{"id": "AC1", "text": "It is so.", "proof": proof}]
+            shaped = to_data(ticket(9)) | {"criteria": [] if bad else criteria}
+            choice = {"question": "Which colour?", "chosen": "red", "why": "it is plain"}
+            return {name: shaped[name] for name in SHAPED} | {"decisions": [choice]}
         if task.role is Role.ANALYST:
             choice = self.luck.choice(["send_back", "fresh_budget", "drop"])
             return {"choice": choice, "why": "it is best", "answer": "do it"}
@@ -232,6 +240,23 @@ def test_a_ticket_goes_from_ready_to_done(board: Board, tmp_path: Path) -> None:
     assert board.ticket(n).state is State.DONE
     assert outside.merges == [n]
     assert board.steps() == {}
+
+
+def test_a_wish_is_worked_out_and_built_but_an_idea_is_not(board: Board, tmp_path: Path) -> None:
+    wish, idea = board.add(Ticket(0, "A wish"), "me"), board.add(Ticket(0, "An idea"), "me")
+    board.move(wish, State.SHAPING, "me")
+    outside = Outside(luck_of(1))
+    run(board, outside, tmp_path)
+    assert outside.merges == [wish]
+    assert board.ticket(idea).state is State.IDEA
+    assert [d.chosen for d in board.decisions()] == ["red"]
+
+
+def test_a_wish_that_cannot_be_worked_out_is_put_aside(board: Board, tmp_path: Path) -> None:
+    wish = board.add(Ticket(0, "A wish"), "me")
+    board.move(wish, State.SHAPING, "me")
+    run(board, Outside(luck_of(1), trouble=1), tmp_path)
+    assert board.ticket(wish).state is State.PARKED
 
 
 def test_a_risky_merge_waits_for_the_owner_and_nothing_else_does(

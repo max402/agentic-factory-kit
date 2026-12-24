@@ -128,6 +128,34 @@ End your answer with this JSON object:
  "can_be_undone": "yes" | "no" | "unsure"}}"""
 
 
+def shape(ticket: str, wrong: str) -> str:
+    again = f"\nYour last answer was refused: {wrong}\n" if wrong else ""
+    return f"""Turn this wish into a ticket that a developer can build without asking. Look at the
+code in the current folder first. Keep what the ticket already says, and the owner's words above all.
+Where something is open, choose the simplest thing that serves the goal and list it under
+`decisions`; choose nothing where the owner has spoken.
+{again}
+- `story`: who wants what, and why.
+- `criteria`: 1 to 7, each one concrete with example values, never "every input". Each has a proof:
+  "ci" with the name of the test that will show it, or "diff" for texts that only have to be there.
+- `size`: "XS", "S" or "M". If the wish is bigger, take the first useful part and put the rest under
+  `out_of_scope`.
+- `level`: 1 for plain work, 2 for work across parts, 3 for hard problems.
+- `lane`: "fast" for a small and clear change, "standard" for most, "careful" for logins, money,
+  data, security or something that cannot be undone.
+- `files`: those that will probably change, tests included.
+
+{ticket}
+
+{_RULES}
+
+End your answer with this JSON object. The owner reads the decisions and has not seen the code:
+{{"story": "...", "tasks": ["..."], "files": ["..."], "out_of_scope": ["..."],
+ "criteria": [{{"id": "AC1", "text": "...", "proof": {{"method": "ci", "name": "test_..."}}}}],
+ "size": "S", "level": 1, "lane": "standard",
+ "decisions": [{{"question": "...", "options": ["...", "..."], "chosen": "...", "why": "..."}}]}}"""
+
+
 def decide(ticket: str, stuck: str, past: Iterable[str]) -> str:
     happened = "\n".join(f"- {p}" for p in past)
     return f"""Work on this ticket has come to a dead end: {stuck}. Decide how it goes on. This is
