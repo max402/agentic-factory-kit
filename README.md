@@ -73,6 +73,8 @@ minutes = 15
 | `afk sync --dry-run` | Shows what a copy to GitHub would change |
 | `afk sync` | Copies the tickets to GitHub issues, one way. Off until `copy_tickets` is true. Then `afk run` does it every five minutes. What a person changed on GitHub is left alone |
 
+What everybody in a role should know about your project goes into `.afk/roles/dev.md`, `reviewer.md` and so on. An update of afk never touches these files.
+
 All of them accept `--json`. The board is one file under `~/.local/share/afk/`, with a daily backup under `~/.local/state/afk/backups/`.
 
 ## The loop
@@ -100,6 +102,7 @@ When the checks of the base branch itself fail, afk makes a bug ticket for it wi
 | `afk login on`, `off`, `show` | macOS: starts the loop at each login, and again after a breakdown. `show` prints the file and changes nothing |
 | `afk session` | The instructions for a coding tool that goes through the news with you |
 | `afk coordinator claude` | Opens that tool with these instructions. In a new project the first talk is about the product: it ends with a brief and the first milestones |
+| `afk skills ~/.claude/skills` | Writes three small skills there, so that a coding tool knows by itself when to open the session, talk about a new product or explain a ticket |
 | `afk session --task` | The text for a scheduled task of your coding tool, so that the session starts by itself every day |
 | `afk brief` | What the product is for, as you said it. The agents who plan tickets and judge the design get it |
 

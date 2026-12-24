@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from afk.board.store import Board
 from afk.config.machine import load_machine, machine_file, state_folder
@@ -270,6 +270,17 @@ def _prompt(desk: Desk, name: str) -> str:
     return text.replace("{project}", str(main_checkout(desk.args.project).resolve()))
 
 
+def _skills(args: argparse.Namespace) -> int:
+    """Each one only leads to a command, so an old copy never says something old."""
+    for source in sorted((files("afk.cli") / "skills").iterdir(), key=lambda f: f.name):
+        name, text = source.name.removesuffix(".md"), source.read_text(encoding="utf-8")
+        target = args.folder.expanduser() / name / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+        print(target)
+    return 0
+
+
 def _coordinator(desk: Desk) -> None:
     """Becomes the coding tool, so that the owner can talk to it."""
     provider = load_machine(machine_file()).provider(desk.args.tool)
@@ -291,7 +302,7 @@ def _brief(desk: Desk) -> None:
     desk.say({"brief": text}, text or "there is none; `afk session --first` leads to one")
 
 
-def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
+def add(command: Callable[..., argparse.ArgumentParser], into: Any) -> None:  # noqa: ANN401
     run = command(into, "run", _run, "work on the tickets until `afk stop`")
     run.add_argument("--until-done", action="store_true", help="end when nothing is left to do")
     run.add_argument(
@@ -336,6 +347,9 @@ def add(command: Callable[..., argparse.ArgumentParser], into: object) -> None:
     talk_to = command(into, "coordinator", _coordinator, "open a coding tool and talk to it")
     talk_to.add_argument("tool", help="its name, or that of a provider in machine.toml")
     talk_to.add_argument("--first", action="store_true", help="talk about the product first")
+    skills = into.add_parser("skills", help="write afk's skills for coding tools into a folder")
+    skills.add_argument("folder", type=Path, help="such as ~/.claude/skills or .agents/skills")
+    skills.set_defaults(alone=_skills)
     brief = command(into, "brief", _brief, "what the product is for, as the owner said it")
     brief.add_argument("--file", metavar="FILE", help="save this text; - for stdin")
     brief.add_argument("--by", default="owner", help="who does this (default: owner)")

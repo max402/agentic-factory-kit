@@ -130,7 +130,10 @@ class Crew:
         logs = task.logs or self.state / "runs" / name
         folder, writes = task.folder.resolve(), task.role in COMMANDS
         private = (*self.machine.private(), str(self.state), str(machine_file(self.env).parent))
-        return Job(task.prompt, agent.model, folder, logs, agent.effort, writes, private)
+        prompt = task.prompt
+        if note := self.project.notes.get(task.role):
+            prompt = f"{prompt}\n\nThe owner's rules for you in this project:\n{note}"
+        return Job(prompt, agent.model, folder, logs, agent.effort, writes, private)
 
     def _going(self, task: Task, agents: Collection[Candidate]) -> tuple[Candidate, float] | None:
         """Who does this already since before afk restarted, and the time of the start.

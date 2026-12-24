@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from afk.config.project import ConfigError, Places, Project, load, main_checkout, parse
+from afk.domain.lifecycle import Role
 from afk.domain.tickets import Lane
 
 GOOD = """
@@ -88,3 +89,19 @@ def test_the_board_lives_outside_the_checkout() -> None:
     assert Places.of("SHOP", {"HOME": "/h", "XDG_DATA_HOME": "/d"}).board == Path(
         "/d/afk/shop/board.db"
     )
+
+
+def test_the_owner_has_a_word_for_each_role(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    roles = tmp_path / ".afk/roles"
+    roles.mkdir(parents=True)
+    (tmp_path / ".afk/config.toml").write_text('[project]\nkey = "SHOP"\n', encoding="utf-8")
+    (roles / "dev.md").write_text("Use tabs.\n", encoding="utf-8")
+    assert load(tmp_path).notes == {Role.DEV: "Use tabs."}
+    (roles / "boss.md").write_text("?", encoding="utf-8")
+    with pytest.raises(ConfigError, match="there is no such role"):
+        load(tmp_path)
+    (roles / "boss.md").unlink()
+    (roles / "dev.md").write_text("x" * 5000, encoding="utf-8")
+    with pytest.raises(ConfigError, match="more than"):
+        load(tmp_path)

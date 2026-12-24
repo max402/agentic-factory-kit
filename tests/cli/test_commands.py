@@ -138,3 +138,10 @@ def test_checks_stop_at_the_first_that_fails(
     slow = run_checks(Machine(), env, ("sleep 5",), 0.01, tmp_path, tmp_path / "l2")
     assert "took too long" in slow.output
     assert run_checks(Machine(), env, ("true",), 1, tmp_path, tmp_path / "l3").ci is Ci.GREEN
+
+
+def test_the_skills_lead_to_the_commands(afk: Say, tmp_path: Path) -> None:
+    assert afk("skills", str(tmp_path / "skills"))[0] == 0
+    text = (tmp_path / "skills/afk-daily/SKILL.md").read_text(encoding="utf-8")
+    assert text.startswith("---\nname: afk-daily\n")
+    assert "afk session" in text

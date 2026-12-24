@@ -7,7 +7,7 @@ import os
 import re
 import tomllib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from afk.domain.lanes import AUTO_MERGE
@@ -29,6 +29,7 @@ KNOWN: dict[str, set[str] | None] = {
 MAX_LEVEL = 5  # tickets need 1 to 3; more is for reviewers of the strongest authors
 # Weaker agents may write, but not judge. When none of the strong ones can start, a review waits.
 JUDGES, JUDGES_FROM = (Role.REVIEWER, Role.ARCHITECT), 3
+LONGEST_NOTE = 4000  # characters, because every run of the role reads them
 _KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}")
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
 _NAME = re.compile(r"\w[\w.:/\[\]-]*")  # never starts with a dash: it becomes an argument
@@ -68,6 +69,8 @@ class Project:
     agents: Mapping[str, Candidate] = field(default_factory=dict)
     # Who may work in a role, in the owner's order of preference.
     roles: Mapping[Role, tuple[Candidate, ...]] = field(default_factory=dict)
+    # What the owner tells everybody in a role, from `.afk/roles/ROLE.md`.
+    notes: Mapping[Role, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -107,11 +110,24 @@ def load(start: Path) -> Project:
     path = main_checkout(start) / FILE
     try:
         with path.open("rb") as file:
-            return parse(tomllib.load(file))
+            return replace(parse(tomllib.load(file)), notes=_notes(path.parent / "roles"))
     except FileNotFoundError:
         raise ConfigError(f"{path} is missing") from None
     except (tomllib.TOMLDecodeError, ConfigError) as error:
         raise ConfigError(f"{path}: {error}") from None
+
+
+def _notes(folder: Path) -> dict[Role, str]:
+    out = {}
+    for file in sorted(folder.glob("*.md")):
+        if file.stem not in set(Role):
+            raise ConfigError(f"roles/{file.name}: there is no such role; {', '.join(Role)}")
+        text = file.read_text(encoding="utf-8").strip()
+        if len(text) > LONGEST_NOTE:
+            raise ConfigError(f"roles/{file.name} has more than {LONGEST_NOTE} characters")
+        if text:
+            out[Role(file.stem)] = text
+    return out
 
 
 def parse(doc: Mapping[str, object]) -> Project:
