@@ -292,8 +292,8 @@ def test_the_project_can_turn_merging_alone_off() -> None:
     assert approved(Lane.STANDARD, only_fast) is Action.ASK_OWNER
     assert approved(Lane.FAST, frozenset()) is Action.ASK_OWNER
     assert approved(Lane.FAST, frozenset(), OwnerAnswered(Grant.ACCEPT)) is Action.MERGE
-    # No setting lets a careful ticket merge without the owner.
-    assert approved(Lane.CAREFUL, frozenset(Lane)) is Action.ASK_OWNER
+    assert approved(Lane.CAREFUL, only_fast) is Action.ASK_OWNER
+    assert approved(Lane.CAREFUL, frozenset(Lane)) is Action.MERGE
 
 
 def test_red_ci_on_the_approved_commit_is_reviewed_again() -> None:
@@ -317,11 +317,10 @@ def careful(*history: Event) -> Step:
     return step(*history, lane=Lane.CAREFUL)
 
 
-def test_the_careful_lane_has_an_architect_and_the_owner_decides() -> None:
+def test_the_careful_lane_always_has_an_architect() -> None:
     assert careful(*APPROVED).role is Role.ARCHITECT
     seen = (*APPROVED, ArchitectReviewed(True, "h1"))
-    assert careful(*seen).action is Action.ASK_OWNER
-    assert careful(*seen, OwnerAnswered(Grant.ACCEPT)).action is Action.MERGE
+    assert careful(*seen).action is Action.MERGE
 
 
 def test_the_careful_lane_has_no_senior_attempt() -> None:

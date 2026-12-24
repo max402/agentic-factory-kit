@@ -1,6 +1,7 @@
-"""Who may review whom: the reviewer is stronger than the author."""
+"""Who may do a step, who may review whom, and whose plan has the most left."""
 
-from collections.abc import Collection, Sequence
+import math
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 
@@ -12,6 +13,7 @@ class Candidate:
     model: str
     level: int
     effort: str = ""
+    provider: str = ""  # whose plan or machine it uses
 
 
 def reviewers(pool: Sequence[Candidate], authors: Collection[Candidate]) -> list[Candidate]:
@@ -27,3 +29,58 @@ def reviewers(pool: Sequence[Candidate], authors: Collection[Candidate]) -> list
     return [c for c in pool if c.level > strongest] or [
         c for c in pool if c.level == strongest and c.model not in models
     ]
+
+
+def able(pool: Sequence[Candidate], level: int) -> list[Candidate]:
+    return [c for c in pool if c.level >= level]
+
+
+@dataclass(frozen=True)
+class Window:
+    """One limit of a plan, such as the one for a week."""
+
+    name: str
+    used: float  # percent
+    resets_at: float | None = None  # seconds since 1970
+    length: float | None = None  # seconds
+    model: str = ""  # counts only for models with this in their name
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What a provider can give one candidate now."""
+
+    spare: float = math.inf  # above 1: more is left than an even pace needs. inf: no limit
+    blocked: str = ""  # why nothing may start
+
+
+def offer(windows: Sequence[Window], model: str, now: float, keep_free: float) -> Offer:
+    """The tightest window decides.
+
+    What is left counts for more the sooner it is lost: half of a week's limit on its last day
+    is plenty, half of it on the first day is not. `keep_free` percent stay with the owner.
+    """
+    spare = math.inf
+    for window in windows:
+        if window.model.lower() not in model.lower():
+            continue
+        if window.resets_at is not None and window.resets_at <= now:
+            continue  # it has started again since the reading
+        left = 100 - keep_free - window.used
+        if left <= 0:
+            kept = f", {keep_free:g} % kept" if keep_free else ""
+            return Offer(0, f"{window.name} limit: {window.used:.0f} % used{kept}")
+        time = 1.0
+        if window.resets_at is not None and window.length:
+            time = min(1.0, max(0.01, (window.resets_at - now) / window.length))
+        spare = min(spare, left / (100 - keep_free) / time)
+    return Offer(spare)
+
+
+def ranked(pool: Sequence[Candidate], offers: Mapping[str, Offer]) -> list[Candidate]:
+    """Who can start now, the one with the most to spare first, else in the pool's order.
+
+    `offers` are by the candidates' names.
+    """
+    free = [c for c in pool if not offers[c.name].blocked]
+    return sorted(free, key=lambda c: -offers[c.name].spare)

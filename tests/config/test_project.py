@@ -46,7 +46,7 @@ def test_only_the_key_is_needed() -> None:
         ({"project": {"key": "A1", "repo": "shop"}}, "project.repo"),
         ({"project": {"key": "A1", "rebo": ""}}, "unknown settings: project.rebo"),
         ({"project": {"key": "A1"}, "polisy": {}}, "unknown settings: polisy"),
-        ({"project": {"key": "A1"}, "policy": {"auto_merge": ["careful"]}}, "auto_merge"),
+        ({"project": {"key": "A1"}, "policy": {"auto_merge": ["slow"]}}, "auto_merge"),
         ({"project": {"key": "A1"}, "policy": {"auto_merge": "fast"}}, "auto_merge"),
         ({"project": {"key": "A1"}, "policy": {"architect_on_standard": 1}}, "architect"),
         ({"project": {"key": "A1"}, "import": {"levels": {"big": 4}}}, "big"),

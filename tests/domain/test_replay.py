@@ -121,7 +121,6 @@ TICKETS: dict[str, tuple[Lane, list[Scene]]] = {
             repair("h4"),
             review(Verdict.APPROVED, "h4"),
             architect("h4", approved=True),
-            owner(Grant.ACCEPT),
             MERGE,
         ],
     ),

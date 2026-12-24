@@ -1,0 +1,49 @@
+"""Writes the configuration files that `afk init` makes."""
+
+import json
+import re
+from collections.abc import Iterable, Mapping
+
+from afk.config.machine import Provider
+from afk.config.project import Project
+
+Block = tuple[str, Mapping[str, object]]
+
+
+def project_text(project: Project) -> str:
+    blocks: list[Block] = [
+        ("[project]", {"key": project.key} | ({"repo": project.repo} if project.repo else {})),
+        (
+            "[policy]",
+            {
+                "auto_merge": sorted(project.auto_merge),
+                "architect_on_standard": project.architect_on_standard,
+            },
+        ),
+    ]
+    if project.levels:
+        blocks.append(("[import.levels]", project.levels))
+    if project.roles:
+        blocks.append(("[roles]", {r.value: [c.name for c in p] for r, p in project.roles.items()}))
+    for name, c in project.agents.items():
+        entry = {"provider": c.provider, "model": c.model, "effort": c.effort, "level": c.level}
+        blocks.append((f"[agents.{_key(name)}]", {k: v for k, v in entry.items() if v != ""}))
+    return _text(blocks)
+
+
+def provider_text(provider: Provider) -> str:
+    plain = Provider(provider.name, provider.name)
+    settings = {k: v for k, v in vars(provider).items() if v != getattr(plain, k)}
+    return _text([(f"[providers.{provider.name}]", settings)])
+
+
+def _text(blocks: Iterable[Block]) -> str:
+    # A JSON text, number, truth value or list of texts is written the same way in TOML.
+    return "\n".join(
+        "\n".join([head, *(f"{_key(k)} = {json.dumps(v)}" for k, v in body.items()), ""])
+        for head, body in blocks
+    )
+
+
+def _key(name: str) -> str:
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name)

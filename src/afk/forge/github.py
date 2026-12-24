@@ -5,6 +5,7 @@ import re
 import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 # A query and its variables -> the `data` of the answer.
@@ -84,9 +85,7 @@ def ask_gh(query: str, variables: Mapping[str, str]) -> dict[str, Any]:
     for name, value in variables.items():
         command += ["--raw-field", f"{name}={value}"]
     try:
-        done = subprocess.run(  # noqa: S603  a fixed program, no shell
-            command, capture_output=True, text=True, timeout=120, check=False
-        )
+        done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
     except FileNotFoundError:
         raise GithubError("the GitHub program `gh` is not installed") from None
     except subprocess.TimeoutExpired:
@@ -163,3 +162,15 @@ def _closed(node: dict[str, Any]) -> Issue:
         closed_at=node["closedAt"],
         pulls=_pulls(node),
     )
+
+
+def repo_of(folder: Path) -> str:
+    """`owner/name` from the checkout's remote, empty when it is not on GitHub."""
+    done = subprocess.run(
+        ["git", "-C", str(folder), "config", "--get", "remote.origin.url"],  # noqa: S607
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    found = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(\.git)?$", done.stdout.strip())
+    return found[1] if found else ""

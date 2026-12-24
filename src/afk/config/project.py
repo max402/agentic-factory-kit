@@ -11,16 +11,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from afk.domain.lanes import AUTO_MERGE
+from afk.domain.lifecycle import Role
+from afk.domain.staffing import Candidate
 from afk.domain.tickets import Lane
 
 FILE = Path(".afk") / "config.toml"
-KNOWN = {
+KNOWN: dict[str, set[str] | None] = {
     "project": {"key", "repo"},
     "policy": {"auto_merge", "architect_on_standard"},
     "import": {"levels"},
+    "roles": {"analyst", "architect", "dev", "senior_dev", "reviewer", "qa"},
+    "agents": None,  # the owner names them
 }
+MAX_LEVEL = 5  # tickets need 1 to 3; more is for reviewers of the strongest authors
 _KEY = re.compile(r"[A-Z][A-Z0-9]{1,9}")
 _REPO = re.compile(r"[\w.-]+/[\w.-]+")
+_NAME = re.compile(r"\w[\w.:/\[\]-]*")  # never starts with a dash: it becomes an argument
 
 
 class ConfigError(ValueError):
@@ -35,6 +41,9 @@ class Project:
     architect_on_standard: bool = True
     # GitHub label -> the level an agent needs. Only the import uses it.
     levels: Mapping[str, int] = field(default_factory=dict)
+    agents: Mapping[str, Candidate] = field(default_factory=dict)
+    # Who may work in a role, in the owner's order of preference.
+    roles: Mapping[Role, tuple[Candidate, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -82,7 +91,10 @@ def load(start: Path) -> Project:
 def parse(doc: Mapping[str, object]) -> Project:
     tables = {name: _table(doc, name) for name in KNOWN}
     unknown = [name for name in doc if name not in KNOWN] + [
-        f"{name}.{key}" for name, table in tables.items() for key in table if key not in KNOWN[name]
+        f"{name}.{key}"
+        for name, table in tables.items()
+        for key in table
+        if key not in (KNOWN[name] or table)
     ]
     if unknown:
         raise ConfigError(f"unknown settings: {', '.join(unknown)}")
@@ -95,9 +107,43 @@ def parse(doc: Mapping[str, object]) -> Project:
     architect = policy.get("architect_on_standard", True)
     if not isinstance(architect, bool):
         raise ConfigError("policy.architect_on_standard must be true or false")
+    agents = {name: _agent(name, table) for name, table in tables["agents"].items()}
     return Project(
-        key, repo, _auto_merge(policy), architect, _levels(_table(tables["import"], "levels"))
+        key,
+        repo,
+        _auto_merge(policy),
+        architect,
+        _levels(_table(tables["import"], "levels")),
+        agents,
+        {Role(name): _pool(name, names, agents) for name, names in tables["roles"].items()},
     )
+
+
+def _pool(role: str, names: object, agents: Mapping[str, Candidate]) -> tuple[Candidate, ...]:
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ConfigError(f"roles.{role} must be a list of agents")
+    if missing := [n for n in names if n not in agents]:
+        raise ConfigError(f"roles.{role}: there is no [agents.{missing[0]}]")
+    if len(set(names)) < len(names):
+        raise ConfigError(f"roles.{role} lists an agent twice")
+    return tuple(agents[n] for n in names)
+
+
+def _agent(name: str, table: object) -> Candidate:
+    where = f"agents.{name}"
+    if not isinstance(table, dict):
+        raise ConfigError(f"write an agent as [{where}]")
+    if unknown := table.keys() - {"provider", "model", "effort", "level"}:
+        raise ConfigError(f"unknown settings: {', '.join(f'{where}.{u}' for u in sorted(unknown))}")
+    texts = {key: table.get(key, "") for key in ("provider", "model", "effort")}
+    for key, text in texts.items():
+        optional = key == "effort" and text == ""
+        if not isinstance(text, str) or not (optional or _NAME.fullmatch(text)):
+            raise ConfigError(f"{where}.{key} is missing or has characters it must not have")
+    level = table.get("level")
+    if type(level) is not int or not 1 <= level <= MAX_LEVEL:
+        raise ConfigError(f"{where}.level must be 1 to {MAX_LEVEL}")
+    return Candidate(name, level=level, **texts)
 
 
 def _table(doc: Mapping[str, object], name: str) -> Mapping[str, object]:
@@ -111,9 +157,9 @@ def _auto_merge(policy: Mapping[str, object]) -> frozenset[Lane]:
     lanes = policy.get("auto_merge")
     if lanes is None:
         return AUTO_MERGE
-    names = sorted(AUTO_MERGE)
+    names = [lane.value for lane in Lane]
     if not isinstance(lanes, list) or any(lane not in names for lane in lanes):
-        raise ConfigError(f"policy.auto_merge may list {' and '.join(names)}")
+        raise ConfigError(f"policy.auto_merge may list {', '.join(names)}")
     return frozenset(Lane(lane) for lane in lanes)
 
 

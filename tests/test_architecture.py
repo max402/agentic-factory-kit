@@ -15,11 +15,24 @@ MAY_IMPORT: dict[str, set[str]] = {
     "config": {"domain"},
     "board": {"domain"},
     "forge": {"board", "domain"},
-    "cli": {"board", "config", "domain", "forge"},
+    "machine": set(),
+    "providers": {"config", "domain"},
+    "engine": {"config", "domain", "machine", "providers"},
+    "cli": {"board", "config", "domain", "engine", "forge", "machine", "providers"},
 }
 # What the domain may take from the standard library: nothing that reads a file, a clock, the
 # network, the environment or chance.
-PURE = {"collections", "dataclasses", "enum", "fnmatch", "functools", "itertools", "re", "typing"}
+PURE = {
+    "collections",
+    "dataclasses",
+    "enum",
+    "fnmatch",
+    "functools",
+    "itertools",
+    "math",
+    "re",
+    "typing",
+}
 IMPURE_CALLS = {"open", "print", "input", "exec", "eval", "__import__", "breakpoint"}
 # Module -> the only parts that may use it.
 RESERVED = {
@@ -27,7 +40,7 @@ RESERVED = {
     "http": {"forge", "providers", "web"},
     "urllib": {"forge", "providers", "web"},
     "socket": {"web"},
-    "subprocess": {"engine", "forge", "providers", "qa", "workspace"},
+    "subprocess": {"engine", "forge", "machine", "providers", "qa", "workspace"},
 }
 # Vendors, models and agents belong to the adapters in `providers`.
 NAMES = re.compile(

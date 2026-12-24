@@ -11,15 +11,28 @@ from pathlib import Path
 
 from afk.board.form import FormError, from_data, to_data
 from afk.board.store import Board, BoardError, Link
+from afk.cli import agents, init
 from afk.config.project import ConfigError, Places, Project, load
 from afk.domain.lifecycle import FINISHED, State
 from afk.domain.priority import open_blockers, order_problems, queue_key, ready_queue
 from afk.domain.priority import settle_priorities as settle
 from afk.domain.tickets import Kind, Lane, Priority, Size, Ticket
+from afk.engine.crew import Nobody
 from afk.forge.github import GithubError, ask_gh, read_issues
 from afk.forge.sync import ImportReport, MirrorPlan, import_issues, plan_mirror
+from afk.providers.tool import ToolError
 
-ERRORS = (BoardError, ConfigError, FormError, GithubError, ValueError, OSError)
+ERRORS = (
+    BoardError,
+    ConfigError,
+    FormError,
+    GithubError,
+    Nobody,
+    ToolError,
+    ValueError,
+    OSError,
+    EOFError,
+)
 
 
 @dataclass(frozen=True)
@@ -61,10 +74,12 @@ def _desk(args: argparse.Namespace) -> Iterator[Desk]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if "run" not in args:
-        parser.print_help()
-        return 0
     try:
+        if "alone" in args:  # does not need the board
+            return int(args.alone(args))
+        if "run" not in args:
+            parser.print_help()
+            return 0
         with _desk(args) as desk:
             return int(args.run(desk) or 0)
     except ERRORS as error:
@@ -351,6 +366,8 @@ def _parser() -> argparse.ArgumentParser:
     _command(sources, "github", _import, "read the issues of the project; writes nothing there")
     sync = _command(commands, "sync", _sync, "copy tickets to GitHub")
     sync.add_argument("--dry-run", action="store_true", help="only show what would be sent")
+    init.add(commands)
+    agents.add(commands)
     return parser
 
 

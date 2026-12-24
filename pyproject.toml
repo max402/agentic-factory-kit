@@ -30,6 +30,8 @@ ignore = [
     "COM812", "ISC001", # the formatter does this
     "CPY",              # one LICENSE file covers everything
     "D",                # docstrings where they say something the name does not
+    "S603",             # every command is a list, never a text for a shell
+    "N818",             # Nobody says it better than NobodyError
     "PLR0911",          # a rule reads best as one return for each case
     "PLR2004",          # the limits have names; the rest are small counts
     "TRY003", "EM",     # messages are written where they are raised
@@ -42,14 +44,17 @@ max-complexity = 12
 max-args = 6
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S603", "S607", "INP001", "PLR0913", "FBT"]
+"tests/**" = ["S101", "S607", "INP001", "PLR0913", "FBT"]
 "src/afk/cli/**" = ["T201"]
 
 [tool.mypy]
 strict = true
 files = ["src", "tests"]
+mypy_path = "src:."
+explicit_package_bases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "--strict-markers --strict-config"
 filterwarnings = ["error"]

@@ -275,7 +275,7 @@ def _after_approval(s: Situation) -> Step | None:
     if architect and r.architect_approved is None:
         return Step(Action.ARCHITECT_REVIEW, "approved; the architect looks at it next")
     if not architect or r.architect_approved:
-        if lane.may_merge_alone and s.lane in s.auto_merge:
+        if s.lane in s.auto_merge:
             return Step(Action.MERGE, "approved")
         return _ask("approved; the owner decides about the merge")
     # A repair needs one more pass afterwards. Without both, a second round of reviews would begin.
